@@ -492,6 +492,10 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(self.gateway.terminals[1].upload_bytes, 3900)
         await self.roundtrip(port, b'cached')
         await self.finish(child)
+        # The CLI can exit before the remote helpers finish shutting down.
+        # Linux rejects writes to their shared executable until both exit.
+        for terminal in self.gateway.terminals:
+            self.assertEqual(await asyncio.wait_for(terminal.proc.wait(), 5), 0)
         cache.write_bytes(b'corrupted')
         child, port = await self.bridge(target)
         self.assertEqual(cache.read_bytes(), AGENT.read_bytes())
