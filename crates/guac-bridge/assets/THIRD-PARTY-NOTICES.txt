@@ -10032,7 +10032,7 @@ SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- guac-bridge 6.0.0-beta.1
+- guac-bridge 6.0.0
   Source: https://github.com/himbeles/guac-bridge
 
 MIT License

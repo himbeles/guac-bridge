@@ -2,13 +2,13 @@
   "generator": "cargo-about 0.9.3",
   "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
   "inputs": {
-    "Cargo.lock": "4ad63103a00e3cb0364cdc7098208c572d3c5577cddaa1f58f5a39dd99fd41e8",
+    "Cargo.lock": "6c6597159a360392ab8fb6e87dd8caab715b4f72600fdc5f23e0baadc02005e7",
     "licensing/about.toml": "76e81399c5fa313d7ca35d0e08555ee7e3b4f506b700c0d368efc4a641039671",
     "licensing/notices.hbs": "7ee290ed41d5eae8ecabc96e4f8ac26a15e6c80e31abe08f9b8711dd3650b0d9",
     "licensing/linux-wheel-notices.txt": "53c2ad429bfdedc9578bb3a34a6cd6b9c3f86804903b0c0fba92a1d6720085b3",
     "scripts/licenses.py": "83000d8717ce6989fa852d4b9501efec98a4ef89d7929ddc57f664fa36328980",
     "LICENSE": "055050694a268efc96f0e2b30657f3d79e96d548bfa8081f33be4d7cdf048c55"
   },
-  "report_sha256": "45c6b518d27aa9317ffe2bf68460e059b60520c5688a7cc40bfa889f7425d624",
-  "compressed_sha256": "95dbc0b24bd3cf9ecaad225fb51fcce0993e551178d92c829ebdf2a53d2b0cb5"
+  "report_sha256": "ef9ae15114832a4082cf28ef0a87e137f9f2260d6b2a8fa1292041c1f1d397be",
+  "compressed_sha256": "b00034b9e38164dfde503c11e34901879a3c949c5d94a8ae584d42a68664088a"
 }

@@ -3,30 +3,21 @@
 Access remote TCP services through a Guacamole or FortiGate gateway using your local
 applications, including SSH, web clients and Remote Desktop.
 
-## Version 6 beta
-
-Download the [Windows installer or a native archive for Windows, macOS or Linux](https://github.com/himbeles/guac-bridge/releases/tag/v6.0.0-beta.1),
-or install the [beta from PyPI](https://pypi.org/project/guac-bridge/6.0.0b1/).
-If you're replacing an existing installation, run `guac-bridge prepare-update`
-first. This stops active bridges.
-
-```shell
-uv tool install "guac-bridge==6.0.0b1"
-guac-bridge ui
-```
-
 ## Install
 
-- **Windows x86-64:** run the installer from [Releases](https://github.com/himbeles/guac-bridge/releases).
-- **macOS (Apple Silicon) / Linux x86-64:** extract the full native archive and put its directory on your `PATH`.
-- **Python/uv:** install the latest stable version with:
+The [latest release](https://github.com/himbeles/guac-bridge/releases/latest) includes the CLI and the desktop manager.
+
+- **Windows x86-64** — Run the installer or extract the portable ZIP.
+- **macOS (Apple Silicon) and Linux x86-64** — Extract the full native archive and put its directory on your `PATH`.
+- **Python** — Install [Guac Bridge from PyPI](https://pypi.org/project/guac-bridge/) with uv.
 
 ```shell
 uv tool install guac-bridge
 uv tool update-shell
 ```
 
-The remote helper is deployed automatically. See [Connections](docs/connections.md)
+Run `guac-bridge ui` to open the desktop manager or use the CLI directly.
+Guac Bridge deploys the remote helper automatically. See [Connections](docs/connections.md)
 for server requirements.
 
 ## Usage
@@ -91,11 +82,14 @@ See [Bridge manager](docs/tray.md).
 
 ## Update
 
-The Windows installer stops bridges before updating. For a uv installation:
+The Windows installer stops bridges before updating. For a portable installation,
+run `guac-bridge prepare-update` before replacing the extracted directory.
+For a uv installation, use these commands to switch to the latest stable release,
+even if you originally installed a specific version.
 
 ```shell
 guac-bridge prepare-update
-uv tool upgrade guac-bridge
+uv tool install --upgrade guac-bridge
 ```
 
 Preparation closes active connections and the manager. Upgrade after it succeeds,

@@ -99,8 +99,9 @@ generates checksums without publishing anything.
 Beta and stable releases both include the Windows installer, its size report,
 three portable archives, three Python wheels, a Python source distribution and
 `SHA256SUMS` on GitHub. PyPI receives the same three wheels and source distribution.
-For a version such as `6.0.0-beta.1`, GitHub marks the release as a prerelease
-and PyPI uses `6.0.0b1`. Install that version with `uv tool install "guac-bridge==6.0.0b1"`.
+Stable versions such as `6.0.0` use the same version on both services. GitHub
+marks versions with a prerelease suffix as prereleases. PyPI uses the equivalent
+PEP 440 version.
 
 The [website](../site/README.md) is hand-edited HTML/CSS. Its Pages action refreshes
 direct download links from the latest stable GitHub release.

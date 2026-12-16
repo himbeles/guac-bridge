@@ -1,5 +1,25 @@
 # Changelog
 
+## 6.0.0
+
+Guac Bridge 6 brings the CLI and a new GPUI bridge manager to Windows x86-64, macOS on Apple Silicon and Linux x86-64. Open the manager with `guac-bridge ui`.
+
+- Search running bridges, inspect live traffic and stop individual bridges. **Stop All** asks for confirmation and includes bridges hidden by the current filter.
+- Create TCP, SSH and RDP bridges from the manager. TCP supports both forward and reverse connections. **Copy command** leaves out passwords, with a reminder beside the button.
+- Starting or reusing a bridge from the CLI starts the tray without opening the manager. Closing the window keeps the bridges running.
+- The Windows installer no longer requires the Windows App Runtime. Portable archives and [PyPI packages](https://pypi.org/project/guac-bridge/6.0.0/) include both executables.
+
+### Upgrading
+
+Replace the removed `guac-bridge llm CONNECTION_URL` preset with `guac-bridge tcp CONNECTION_URL --port 8000`. The wire protocol remains compatible with version 5.
+
+Updating disconnects active bridges. The Windows installer stops them automatically. For a portable installation, run `guac-bridge prepare-update` before replacing the files. For uv, run the following commands.
+
+```sh
+guac-bridge prepare-update
+uv tool install --upgrade guac-bridge
+```
+
 ## 6.0.0-beta.1
 
 Download the Windows x86-64 installer or a portable archive for Windows x86-64, Linux x86-64 or macOS Apple Silicon. To install the [PyPI beta](https://pypi.org/project/guac-bridge/6.0.0b1/), run `uv tool install "guac-bridge==6.0.0b1"`.
