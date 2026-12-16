@@ -21,6 +21,8 @@ struct Cli {
 enum Task {
     /// Build matching helpers, then the native client and console fixtures.
     Build(BuildOptions),
+    /// Build the CLI and the native GPUI manager as sibling executables.
+    Desktop(BuildOptions),
     /// Format-check, lint and unit-test the entire Rust workspace.
     Check(BuildOptions),
     /// Build and run the existing real-PTY integration tests (Python + aiohttp).
@@ -42,7 +44,7 @@ enum Task {
         #[command(flatten)]
         build: BuildOptions,
     },
-    /// Build the Windows installer with its private UI runtime (Inno Setup 6).
+    /// Build the Windows installer with the GPUI manager (Inno Setup 6).
     Installer(BuildOptions),
     /// Build optional Python/uv distributions using maturin.
     Python {
@@ -85,6 +87,9 @@ fn main() -> Result<()> {
         Task::Build(options) => {
             build::client(&project, &options, false)?;
         }
+        Task::Desktop(options) => {
+            build::client(&project, &options, true)?;
+        }
         Task::Check(options) => {
             build::prepare(&project, &options)?;
             project.cargo(&["fmt", "--all", "--", "--check"])?;
@@ -93,11 +98,19 @@ fn main() -> Result<()> {
                 "--locked",
                 "--workspace",
                 "--all-targets",
+                "--features",
+                "guac-bridge/desktop",
                 "--",
                 "-D",
                 "warnings",
             ])?;
-            project.cargo(&["test", "--locked", "--workspace"])?;
+            project.cargo(&[
+                "test",
+                "--locked",
+                "--workspace",
+                "--features",
+                "guac-bridge/desktop",
+            ])?;
         }
         Task::Helper { os } => {
             build::helper(&project, os)?;
@@ -106,7 +119,7 @@ fn main() -> Result<()> {
             build: options,
             suite,
         } => {
-            build::client(&project, &options, false)?;
+            build::client(&project, &options, cfg!(windows))?;
             build::integration(&project, suite)?;
         }
         Task::Portable {
@@ -114,7 +127,7 @@ fn main() -> Result<()> {
             build: options,
         } => {
             let binary = if wheel.is_none() {
-                Some(build::client(&project, &options, false)?)
+                Some(build::client(&project, &options, true)?)
             } else {
                 None
             };
@@ -135,6 +148,10 @@ fn main() -> Result<()> {
                     "build",
                     "--locked",
                     "--release",
+                    "--compression-level",
+                    "9",
+                    "--compatibility",
+                    "pypi",
                     "--out",
                     "dist",
                 ])?;

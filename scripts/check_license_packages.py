@@ -3,19 +3,58 @@
 import argparse
 from email.parser import BytesParser
 from pathlib import Path
+import re
 import tarfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+# Use decimal MB to leave headroom under PyPI's default 100 MiB file limit.
+PYPI_MAX_BYTES = 100_000_000
+# Maturin adds these alongside the Linux desktop executables. Keep in sync
+# with licensing/linux-wheel-notices.txt if the build image or backend changes.
+LINUX_LIBRARIES = {
+    'libXau', 'libXdmcp', 'libxcb', 'libxcb-xkb', 'libxkbcommon', 'libxkbcommon-x11',
+}
 EXPECTED = {
     'LICENSE': (ROOT / 'LICENSE').read_bytes(),
     'THIRD-PARTY-NOTICES.txt': (ROOT / 'crates/guac-bridge/assets/THIRD-PARTY-NOTICES.txt').read_bytes(),
 }
 
 
+def check_wheel(archive, path):
+    names = archive.namelist()
+    for name in names:
+        if name.startswith('guac_bridge.libs/') and not name.endswith('/'):
+            library = re.sub(r'(?:-[0-9a-f]+)?\.so(?:\.\d+)*$', '', Path(name).name)
+            if library not in LINUX_LIBRARIES:
+                raise ValueError(f'{path.name}: review license notices for {name}')
+    extension = '.exe' if path.name.endswith('-win_amd64.whl') else ''
+    for command in ('guac-bridge', 'guac-bridge-ui'):
+        executable = command + extension
+        scripts = [name for name in names if name.endswith('.data/scripts/' + executable)]
+        if len(scripts) != 1:
+            raise ValueError(f'{path.name}: expected one {executable} command')
+        # Maturin uses Python launchers for auditwheel-repaired Linux binaries.
+        real = 'guac_bridge.scripts/' + executable
+        native = real if real in names else scripts[0]
+        with archive.open(native) as file:
+            if file.read(2) == b'#!':
+                raise ValueError(f'{path.name}: missing native {executable}')
+        print(f'{executable}: {archive.getinfo(native).compress_size:,} compressed bytes')
+    if any(Path(name).name.startswith('guac-bridge-agent') for name in names):
+        raise ValueError(f'{path.name}: duplicate helper payload')
+
+
 def check(path):
+    if path.suffix == '.whl' or path.name.startswith('guac_bridge-') and path.name.endswith('.tar.gz'):
+        size = path.stat().st_size
+        print(f'{path.name}: {size:,} bytes (budget {PYPI_MAX_BYTES:,})')
+        if size > PYPI_MAX_BYTES:
+            raise ValueError(f'{path.name}: exceeds the PyPI file budget')
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
+            if path.suffix == '.whl':
+                check_wheel(archive, path)
             files = {name: archive.read(name) for name in archive.namelist()
                      if Path(name).name in EXPECTED or name.endswith('.dist-info/METADATA')}
     else:

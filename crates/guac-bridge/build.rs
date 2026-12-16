@@ -90,31 +90,23 @@ fn main() {
     println!("cargo:rerun-if-changed=src");
     #[cfg(windows)]
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        // Reactor's framework bootstrap uses a Windows 11 API. Delay importing it so
-        // command-line bridges and the tray still start on older Windows systems.
-        if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-            println!("cargo:rustc-link-lib=delayimp");
-            println!("cargo:rustc-link-arg=/DELAYLOAD:api-ms-win-appmodel-runtime-l1-1-5.dll");
-        }
         println!("cargo:rerun-if-changed=assets/frog.ico");
         println!("cargo:rerun-if-changed=assets/app.manifest");
-        #[cfg(feature = "bundled-ui")]
-        {
-            windows_reactor_setup::as_self_contained();
-            println!(
-                "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
-                manifest.join("assets/app.manifest").display()
-            );
-        }
         let mut resource = winresource::WindowsResource::new();
         resource.set_icon("assets/frog.ico");
-        #[cfg(not(feature = "bundled-ui"))]
-        resource.set_manifest_file("assets/app.manifest");
         resource
             .set("FileDescription", "Guac Bridge")
             .set("ProductName", "Guac Bridge")
-            .set("LegalCopyright", "Copyright (c) 2026 Luis Riegger")
-            .compile()
+            .set("LegalCopyright", "Copyright (c) 2026 Luis Riegger");
+        // GPUI supplies its own DPI-aware application manifest for the UI.
+        if env::var_os("CARGO_FEATURE_DESKTOP").is_some() {
+            resource
+                .compile_for("guac-bridge-ui")
+                .expect("Cannot embed desktop icon and version");
+        }
+        resource
+            .set_manifest_file("assets/app.manifest")
+            .compile_for("guac-bridge")
             .expect("Cannot embed Windows icon, version and visual styles");
     }
     let override_path = env::var_os("GUAC_BRIDGE_AGENT").map(PathBuf::from);

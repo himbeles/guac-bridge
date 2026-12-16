@@ -1,16 +1,10 @@
-Guac Bridge includes a bundled Windows App Runtime for its native WinUI manager.
+Setup installs the Guac Bridge command line and desktop manager together.
 
-Setup installs the UI runtime files with Guac Bridge. No separate runtime download,
-registration, or system-wide runtime installation is needed. The bundled runtime
-is removed when Guac Bridge is uninstalled.
-
-Closing the manager window keeps the tray and bridges running. Use the tray icon
-or Start menu to reopen it. Use Exit tray to quit the tray, keeping bridges running.
-
-The manager requires Windows 11 / Windows Server 2025 or newer. Bridges and the
-tray host remain available on earlier Windows versions.
+Starting a bridge from the command line adds a notification icon. Open the
+manager from the icon or the Start menu. Closing the window keeps the bridges
+and tray running. Exit tray leaves the bridges running. Stop All asks for
+confirmation before disconnecting bridges.
 
 Guac Bridge is MIT licensed. Third-party components retain their own licenses.
-Setup installs LICENSE, THIRD-PARTY-NOTICES.txt and the Microsoft package LICENSE
-and NOTICE files alongside the executable. Open Licenses in the manager/tray or
-run guac-bridge licenses to view the applicable terms.
+Setup installs LICENSE and THIRD-PARTY-NOTICES.txt alongside the executables.
+Open Licenses in the manager or tray, or run guac-bridge licenses.

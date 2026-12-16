@@ -6,7 +6,7 @@ flowchart TD
     HTTP["HTTP, Remote Desktop or other TCP client"] --> Local
     Local --> Guac["Guacamole or FortiGate gateway terminal"]
     Guac --> Agent["Bundled Rust helper in terminal"]
-    Agent --> Service["Remote loopback service: TCP, SSH, LLM or RDP"]
+    Agent --> Service["Remote loopback service: TCP, SSH or RDP"]
 ```
 
 Each bridge process has its own gateway terminal. Within that connection, independent local TCP connections use numbered channels. TCP forwarding carries HTTP bytes without parsing, re-encoding, decompression or buffering a complete response. Authentication headers, binary bodies, keep-alive and server-sent events pass through unchanged.
@@ -33,9 +33,9 @@ This block acknowledgment applies **only to first-time Linux helper deployment**
 
 ## Authentication and lifetime
 
-Guacamole login and the forwarded SSH/API authentication are separate. Saved Guacamole passwords use Windows Credential Manager or Linux Secret Service. Passwords are never stored in bridge state files. Managed startup passes the password to the child through an anonymous pipe.
+Guacamole login and the forwarded SSH/API authentication are separate. Saved Guacamole passwords use Windows Credential Manager, macOS Keychain or Linux Secret Service. Passwords are never stored in bridge state files. Managed startup passes the password to the child through an anonymous pipe.
 
-`tcp`, `ssh`, `llm` and `rdp` start or reuse a managed background client by default. Use `--foreground` for an attached bridge that stops with Ctrl+C. Background startup relays its startup progress to the calling console, and waits until its listener and helper are ready. It reuses a running bridge only when destination and transport settings match. Background clients remain running after SSH exits. `guac-bridge stop --port PORT` sends an authenticated command over a separate local loopback control socket and closes every active connection. It never kills a process merely because its PID appears in a stale state file. `--status` queries the same socket. Windows background startup creates no extra console.
+`tcp`, `ssh` and `rdp` start or reuse a managed background client by default. Use `--foreground` for an attached bridge that stops with Ctrl+C. Background startup relays its startup progress to the calling console, and waits until its listener and helper are ready. It reuses a running bridge only when destination and transport settings match. Background clients remain running after SSH exits. `guac-bridge stop --port PORT` sends an authenticated command over a separate local loopback control socket and closes every active connection. It never kills a process merely because its PID appears in a stale state file. `--status` queries the same socket. Windows background startup creates no extra console.
 
 A connection failure ends the client and its helper session. Cached executables remain for later connections. New client releases carry their own helper; the server does not need a runtime installation, package index, root privileges or internet access.
 
@@ -52,18 +52,16 @@ Windows console processing changes arbitrary terminal bytes, so this carrier use
 ## Port presets and local records
 
 `tcp` is the general forwarding command. If only one of `--port` and
-`--remote-port` is set, that value selects both endpoints. The `ssh`, `llm` and
-`rdp` presets instead keep independent defaults and overrides: 2222/22, 8000/8000
-and 33899/3389. All use the same wire framing and TCP engine.
+`--remote-port` is set, that value selects both endpoints. The `ssh` and `rdp` presets keep
+independent local/remote defaults of 2222/22 and 33899/3389, respectively. All use the same wire framing and TCP engine.
 
 Each background bridge has a local tracking record for its preset, listening
 address and port. Multiple SSH bridges, for example, can run on ports 2222 and 2225, connect
 to different destinations and be stopped independently with `guac-bridge stop --port PORT`. Use
 `guac-bridge stop all` for every registered running bridge. Each opens its own
 gateway/helper session. These records hold control metadata, not application
-protocol state or forwarded passwords. Old HTTP records remain discoverable so
-manager and update controls can stop bridges created before the HTTP command
-was removed.
+protocol state or forwarded passwords. Records from previous versions remain discoverable so
+the manager and update controls can stop bridges created with retired presets.
 
 ## Client listener addresses
 

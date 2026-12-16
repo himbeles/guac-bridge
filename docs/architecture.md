@@ -1,13 +1,14 @@
 # Maintaining Guac Bridge
 
-Two entry points have distinct jobs:
+The workspace has three entry points.
 
 - `guac-bridge`: the installed application. `guac_bridge::run(argv)` is its Rust entry point.
+- `guac-bridge-ui` runs the desktop manager. `guac-bridge ui` starts or raises it.
 - `cargo xtask`: repository builds, checks, packaging and release preparation.
 
 The standalone `guac-bridge-agent` is an embedded server helper, built explicitly
 with `--no-default-features --features agent`. It is not another public client CLI.
-Python/uv only distribute and launch the native executable.
+Python/uv only distribute and launch the native executables.
 
 ## Ownership
 
@@ -23,15 +24,17 @@ Python/uv only distribute and launch the native executable.
 | `src/background/startup.rs` | Child launch, password pipe and startup progress relay |
 | `src/deploy.rs`, `windows_bootstrap.ps1` | Remote helper deployment and checksum verification |
 | `src/lib.rs`, `reliable.rs`, `terminal_wire.rs` | Shared wire formats and reliable input/output |
-| `src/tray.rs`, `manager.rs` | Native tray lifetime and WinUI presentation |
+| `src/tray.rs`, `src/tray/unix.rs` | Native Windows tray, Unix companion launch and single-instance messaging |
+| `src/desktop.rs` | Bridge snapshots, authenticated stop targets and shared launch validation |
+| `src/ui/` | GPUI manager, New bridge form, text fields, Linux tray and macOS menu bar |
 | `xtask/src/build.rs` | Helper-first build order and test execution |
 | `xtask/src/distribution.rs` | Portable archives, including wheel extraction |
-| `xtask/src/installer.rs` | Private runtime, manifest, licenses and Inno Setup |
+| `xtask/src/installer.rs` | Executable staging, licenses and Inno Setup |
 | `xtask/src/release.rs` | Version validation, release notes and checksums |
 
 ## Behavior to preserve
 
-A normal TCP, SSH, LLM or RDP command starts or reuses a background bridge and returns only
+A normal TCP, SSH or RDP command starts or reuses a background bridge and returns only
 when its helper is ready. `--foreground` stays attached to the current terminal.
 Forward listeners bind before remote login so a busy local port fails promptly.
 With `tcp --reverse`, the helper binds its listener before Ready, and the client
@@ -42,8 +45,11 @@ Control sockets require their random token. Registrations are not PID-kill lists
 Update preparation blocks new forwarding startup and waits for authenticated
 bridges, the manager and tray to exit.
 
-The tray starts when the local listener opens. Closing the manager keeps the tray
-and bridges alive. UI polling runs off its rendering thread.
+The tray starts when the listener opens or a background bridge is reused.
+Closing the manager keeps the tray and bridges alive. Polling, startup and
+stop requests run off the rendering thread. Stop All freezes its targets before
+confirmation, including running bridges hidden by a filter. Each stop uses the
+confirmed instance’s authenticated control endpoint.
 
 Client and embedded helper versions must match. Helper upload progress follows
 remote acknowledgements and checksum verification. Guacamole input ACKs alone

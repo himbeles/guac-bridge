@@ -79,7 +79,6 @@ jobs:
   test-linux:
     name: Native Linux integration
     needs: [plan, agent, windows-agent]
-    if: needs.plan.outputs.beta != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -93,6 +92,10 @@ jobs:
       - uses: actions/setup-python@v7
         with: {python-version: "3.12"}
       - run: python -m pip install aiohttp
+      - name: Install GPUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev
       - run: cargo xtask check --prepared
       - run: cargo xtask integration --prepared --suite native
       - run: python scripts/benchmark.py --mib 2 --repeats 1 --output benchmark-smoke.json
@@ -120,7 +123,6 @@ jobs:
   windows:
     name: Windows x86-64 executable, installer and uv package
     needs: [plan, agent, windows-agent]
-    if: needs.plan.outputs.beta != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -134,13 +136,11 @@ jobs:
         with: {name: windows-agent, path: crates/guac-bridge/assets}
       - uses: actions/setup-python@v7
         with: {python-version: "3.12"}
-      - run: python -m pip install maturin uv aiohttp
+      - run: python -m pip install "maturin>=1.16,<2" uv aiohttp
       - name: Check workspace and native credential store
         env: {GUAC_TEST_NATIVE_KEYRING: "1"}
         run: cargo xtask check --prepared
       - run: cargo xtask integration --prepared --suite native
-      - name: Install shared UI runtime for Windows tests
-        run: ./scripts/install-ui-runtime.ps1
       - run: python tests/windows/probe.py
       - run: python -m unittest discover -s tests/windows -p 'test_*.py' -v
       - uses: actions/upload-artifact@v7
@@ -159,11 +159,11 @@ jobs:
           uv tool install --from $wheel guac-bridge
           & "$env:UV_TOOL_BIN_DIR/guac-bridge.exe" --version
           & "$env:UV_TOOL_BIN_DIR/guac-bridge.exe" ssh --help
-          & "$env:UV_TOOL_BIN_DIR/guac-bridge.exe" llm --help
+          & "$env:UV_TOOL_BIN_DIR/guac-bridge.exe" ui --help
           & "$env:UV_TOOL_BIN_DIR/guac-bridge.exe" rdp --help
           & "$env:UV_TOOL_BIN_DIR/guac-bridge.exe" tcp --help
           $commands = @(Get-ChildItem "$env:UV_TOOL_BIN_DIR/guac*")
-          if ($commands.Count -ne 1 -or $commands[0].Name -ne 'guac-bridge.exe') { throw 'Expected one guac-bridge CLI entry point' }
+          if ($commands.Count -ne 2 -or $commands.Name -notcontains 'guac-bridge.exe' -or $commands.Name -notcontains 'guac-bridge-ui.exe') { throw 'Expected the CLI and manager' }
           & "$env:UV_TOOL_DIR/guac-bridge/Scripts/python.exe" -m guac_bridge --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo xtask portable --wheel $wheel
@@ -172,7 +172,7 @@ jobs:
         with: {name: windows-distributions, path: dist/, if-no-files-found: error}
 
   bundled-installer:
-    name: Windows installer with private WinUI runtime
+    name: Windows installer with GPUI manager
     needs: [agent, windows-agent]
     runs-on: windows-latest
     steps:
@@ -188,9 +188,9 @@ jobs:
       - name: Build Windows installer and measure its size
         shell: pwsh
         run: cargo xtask installer --prepared
-      - name: Test installed private runtime without a shared framework
+      - name: Test the installed manager, upgrade and uninstall
         shell: pwsh
-        run: ./installer/test-install.ps1 -WithoutSharedRuntime
+        run: ./installer/test-install.ps1
       - uses: actions/upload-artifact@v7
         if: always()
         with: {name: windows-installer-distributions, path: dist/, if-no-files-found: error}
@@ -198,7 +198,6 @@ jobs:
   linux-distribution:
     name: Linux x86-64 portable and Python packages
     needs: [plan, agent, windows-agent]
-    if: needs.plan.outputs.beta != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -211,11 +210,24 @@ jobs:
         with:
           target: x86_64
           manylinux: "2_28"
-          args: --release  --out dist
+          # AlmaLinux 8's libxkbcommon 0.9.1 cannot read modern Compose tables.
+          # Build just the keyboard libraries here. GPUI supports both Wayland and X11.
+          before-script-linux: |
+            set -e
+            yum --enablerepo=powertools install -y fontconfig-devel freetype-devel libxcb-devel wayland-devel bison meson ninja-build xz
+            xkb_dir=$(mktemp -d)
+            curl -fsSL --retry 3 https://xkbcommon.org/download/libxkbcommon-1.7.0.tar.xz -o "$xkb_dir/xkb.tar.xz"
+            echo "65782f0a10a4b455af9c6baab7040e2f537520caa2ec2092805cdfd36863b247  $xkb_dir/xkb.tar.xz" | sha256sum --check
+            tar -xJf "$xkb_dir/xkb.tar.xz" -C "$xkb_dir"
+            meson setup "$xkb_dir/build" "$xkb_dir/libxkbcommon-1.7.0" --prefix=/usr --libdir=lib64 --buildtype=minsize --strip \
+              -Denable-tools=false -Denable-wayland=false -Denable-xkbregistry=false -Denable-bash-completion=false
+            ninja -C "$xkb_dir/build" install
+            pkg-config --atleast-version=1.7 xkbcommon-x11
+          args: --locked --release --compression-level 9 --out dist
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v7
         with: {python-version: "3.12"}
-      - run: python -m pip install maturin uv
+      - run: python -m pip install "maturin>=1.16,<2" uv
       - run: cargo xtask python --prepared --sdist
       - name: Test uv package and optional Python module
         run: |
@@ -223,12 +235,22 @@ jobs:
           export UV_TOOL_BIN_DIR="$RUNNER_TEMP/guac-bin"
           uv tool install --from dist/*.whl guac-bridge
           "$UV_TOOL_BIN_DIR/guac-bridge" --version
+          "$UV_TOOL_BIN_DIR/guac-bridge-ui" --version
           "$UV_TOOL_BIN_DIR/guac-bridge" ssh --help
-          "$UV_TOOL_BIN_DIR/guac-bridge" llm --help
+          "$UV_TOOL_BIN_DIR/guac-bridge" ui --help
           "$UV_TOOL_BIN_DIR/guac-bridge" rdp --help
           "$UV_TOOL_BIN_DIR/guac-bridge" tcp --help
           "$UV_TOOL_DIR/guac-bridge/bin/python" -m guac_bridge --version
           cargo xtask portable --wheel dist/*.whl
+          mkdir -p "$RUNNER_TEMP/portable"
+          tar -xzf dist/guac-bridge-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP/portable"
+          "$RUNNER_TEMP/portable/guac-bridge" --version
+          "$RUNNER_TEMP/portable/guac-bridge-ui" --version
+      - name: Exercise the installed tray and manager on a private desktop
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus-daemon xvfb xauth x11-utils mesa-vulkan-drivers libvulkan1 python3-dbus python3-gi python3-aiohttp
+          dbus-run-session -- xvfb-run -a /usr/bin/python3 tests/linux/tray.py "$RUNNER_TEMP/guac-bin/guac-bridge"
       - name: Check source distribution contains the helper
         run: |
           tar -tzf dist/guac_bridge-*.tar.gz | grep 'assets/guac-bridge-agent-linux-x86_64'
@@ -240,7 +262,6 @@ jobs:
   macos:
     name: macOS Apple Silicon client and Python package
     needs: [plan, agent, windows-agent]
-    if: needs.plan.outputs.beta != 'true'
     runs-on: macos-15
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -257,7 +278,7 @@ jobs:
         with: {name: windows-agent, path: crates/guac-bridge/assets}
       - uses: actions/setup-python@v7
         with: {python-version: "3.12"}
-      - run: python -m pip install maturin uv
+      - run: python -m pip install "maturin>=1.16,<2" uv
       - name: Check native host architecture
         run: |
           rustc -vV | grep 'host: aarch64-apple-darwin'
@@ -269,12 +290,14 @@ jobs:
           export UV_TOOL_BIN_DIR="$RUNNER_TEMP/guac-bin"
           uv tool install --from dist/*.whl guac-bridge
           "$UV_TOOL_BIN_DIR/guac-bridge" --version
+          "$UV_TOOL_BIN_DIR/guac-bridge-ui" --version
           "$UV_TOOL_BIN_DIR/guac-bridge" tcp --help
           "$UV_TOOL_BIN_DIR/guac-bridge" list
           "$UV_TOOL_DIR/guac-bridge/bin/python" -m guac_bridge --version
           cargo xtask portable --wheel dist/*.whl
           mkdir -p "$RUNNER_TEMP/portable"
           tar -xzf dist/guac-bridge-*-macos-aarch64.tar.gz -C "$RUNNER_TEMP/portable"
+          "$RUNNER_TEMP/portable/guac-bridge-ui" --version
           "$RUNNER_TEMP/portable/guac-bridge" --version
           "$RUNNER_TEMP/portable/guac-bridge" tcp --help
           file "$RUNNER_TEMP/portable/guac-bridge" | grep 'Mach-O'
@@ -334,7 +357,7 @@ jobs:
 
   beta-release:
     name: Windows installer beta release
-    needs: [plan, cargo-windows, bundled-installer]
+    needs: [plan, test-linux, windows, cargo-windows, linux-distribution, macos, bundled-installer]
     if: needs.plan.outputs.beta == 'true' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release v')))
     runs-on: ubuntu-latest
     permissions: {contents: write}

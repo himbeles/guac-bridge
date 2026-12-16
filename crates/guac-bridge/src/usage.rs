@@ -17,7 +17,7 @@ pub(crate) struct Usage {
     last_activity_ms: AtomicU64,
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub(crate) struct Snapshot {
+pub struct Snapshot {
     pub uptime_ms: u64,
     pub uploaded: u64,
     pub downloaded: u64,

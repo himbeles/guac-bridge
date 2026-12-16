@@ -8,8 +8,8 @@ use std::{ffi::OsString, time::Duration};
     name = "guac-bridge",
     version,
     propagate_version = true,
-    about = "🐸 Guac Bridge · TCP forwarding through Guacamole or FortiGate, with SSH, LLM and RDP presets",
-    after_help = "Start with: guac-bridge tcp CONNECTION_URL --port SERVICE_PORT.\nSSH, LLM and RDP are TCP presets that select default ports and labels.\nBridge commands start or reuse a background helper by default; use --foreground to stay attached.\nPasswords: GUAC_BRIDGE_PASSWORD for the gateway; GUAC_BRIDGE_SERVER_PASSWORD for the FortiGate SSH server.\nUnspecified passwords use the native credential store or an interactive prompt.\nRun guac-bridge COMMAND --help for every argument and command examples."
+    about = "🐸 Guac Bridge · TCP forwarding through Guacamole or FortiGate, with SSH and RDP presets",
+    after_help = "Start with: guac-bridge tcp CONNECTION_URL --port SERVICE_PORT.\nSSH and RDP are TCP presets that select default ports and labels.\nBridge commands start or reuse a background helper by default; use --foreground to stay attached.\nPasswords: GUAC_BRIDGE_PASSWORD for the gateway; GUAC_BRIDGE_SERVER_PASSWORD for the FortiGate SSH server.\nUnspecified passwords use the native credential store or an interactive prompt.\nRun guac-bridge COMMAND --help for every argument and command examples."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -20,8 +20,6 @@ enum Command {
     /// Print the MIT license and bundled third-party notices.
     #[command(display_order = 14)]
     Licenses,
-    #[command(hide = true)]
-    Manager,
     /// Stop all registered bridges and the tray before an external update.
     #[command(display_order = 10)]
     PrepareUpdate,
@@ -53,7 +51,10 @@ enum Command {
     /// List registered bridges, gateways and local listeners.
     #[command(display_order = 12)]
     List,
-    /// Show the Windows tray and running bridge manager.
+    /// Open the desktop bridge manager (requires the companion executable).
+    #[command(display_order = 13)]
+    Ui,
+    /// Show the system tray and running bridge manager.
     #[command(display_order = 13)]
     Tray {
         #[arg(long, hide = true)]
@@ -71,18 +72,32 @@ enum Command {
         after_help = "Example: guac-bridge ssh CONNECTION_URL\nConnect: ssh -p 2222 USER@127.0.0.1\nPreset ports can be overridden independently; --port 2225 keeps remote port 22.\nStop: guac-bridge stop --port 2222"
     )]
     Ssh(BridgeOptions),
-    /// TCP preset for a model service: local 8000 -> remote 8000.
-    #[command(
-        display_order = 2,
-        after_help = "Example: guac-bridge llm CONNECTION_URL\nConnect your model client to 127.0.0.1:8000 using the service's application protocol.\nThis is the same TCP transport; endpoints and authentication pass unchanged.\nStop: guac-bridge stop --port 8000"
-    )]
-    Llm(BridgeOptions),
     /// TCP preset for Remote Desktop: local 33899 -> remote 3389.
     #[command(
-        display_order = 3,
+        display_order = 2,
         after_help = "Example: guac-bridge rdp CONNECTION_URL\nConnect: mstsc /v:127.0.0.1:33899\nThe gateway SSH terminal runs the helper; no additional SSH tunnel is required.\nRDP security negotiation passes unchanged; UDP is not forwarded.\nStop: guac-bridge stop --port 33899"
     )]
     Rdp(BridgeOptions),
+}
+
+impl Command {
+    fn into_bridge(self) -> Option<BridgeOptions> {
+        let (mode, mut args) = match self {
+            Self::Ssh(a) => ("ssh", a),
+            Self::Rdp(a) => ("rdp", a),
+            Self::Tcp(a) => ("tcp", a),
+            _ => return None,
+        };
+        args.mode = mode.into();
+        Some(args)
+    }
+}
+
+pub(crate) fn desktop_options(arguments: &[String]) -> Result<BridgeOptions> {
+    Cli::try_parse_from(std::iter::once("guac-bridge").chain(arguments.iter().map(String::as_str)))?
+        .command
+        .into_bridge()
+        .ok_or_else(|| anyhow::anyhow!("Choose a bridge type."))
 }
 
 pub(crate) fn run(arguments: impl IntoIterator<Item = OsString>) -> i32 {
@@ -90,7 +105,7 @@ pub(crate) fn run(arguments: impl IntoIterator<Item = OsString>) -> i32 {
     let default_background = arguments
         .get(1)
         .and_then(|a| a.to_str())
-        .is_some_and(|s| matches!(s, "tcp" | "ssh" | "llm" | "rdp"))
+        .is_some_and(|s| matches!(s, "tcp" | "ssh" | "rdp"))
         && !arguments.iter().any(|a| {
             a.to_str().is_some_and(|s| {
                 matches!(
@@ -120,7 +135,7 @@ pub(crate) fn run(arguments: impl IntoIterator<Item = OsString>) -> i32 {
             return code;
         }
     };
-    let (mode, mut args) = match cli.command {
+    let mut args = match cli.command {
         Command::Licenses => {
             print!("{}", crate::licensing::text());
             return 0;
@@ -164,24 +179,8 @@ pub(crate) fn run(arguments: impl IntoIterator<Item = OsString>) -> i32 {
                 }
             };
         }
-        Command::Manager => {
-            #[cfg(windows)]
-            {
-                return match crate::manager::run() {
-                    Ok(()) => 0,
-                    Err(e) => {
-                        eprintln!("{e:#}");
-                        1
-                    }
-                };
-            }
-            #[cfg(not(windows))]
-            {
-                eprintln!("The manager is available on Windows");
-                return 1;
-            }
-        }
-        Command::Tray { background } => {
+        Command::Ui | Command::Tray { .. } => {
+            let background = matches!(cli.command, Command::Tray { background: true });
             return match crate::tray::run(background) {
                 Ok(()) => 0,
                 Err(e) => {
@@ -190,12 +189,8 @@ pub(crate) fn run(arguments: impl IntoIterator<Item = OsString>) -> i32 {
                 }
             };
         }
-        Command::Ssh(a) => ("ssh", a),
-        Command::Llm(a) => ("llm", a),
-        Command::Rdp(a) => ("rdp", a),
-        Command::Tcp(a) => ("tcp", a),
+        command => command.into_bridge().expect("bridge command"),
     };
-    args.mode = mode.into();
     let hook_output = args.background
         || args.status
         || (!args.foreground
@@ -231,13 +226,16 @@ pub(crate) fn run(arguments: impl IntoIterator<Item = OsString>) -> i32 {
             }
         }
         if args.status || args.background {
-            return crate::background::handle(args);
+            return crate::background::handle(args, &std::env::current_exe()?);
         }
         if args.forget_password || args.forget_server_password {
             return crate::credentials::forget(&args);
         }
         if !args.benchmark_control {
-            eprintln!("\x1b[32m🐸 Guac Bridge · {}\x1b[0m", mode.to_uppercase());
+            eprintln!(
+                "\x1b[32m🐸 Guac Bridge · {}\x1b[0m",
+                args.mode.to_uppercase()
+            );
         }
         let _ = rustls::crypto::ring::default_provider().install_default();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -279,13 +277,17 @@ mod tests {
             .chain(flags.iter().copied()),
         )
         .unwrap();
-        let mut args = match cli.command {
-            Command::Tcp(a) | Command::Ssh(a) | Command::Llm(a) | Command::Rdp(a) => a,
-            _ => panic!("Bridge command expected"),
-        };
-        args.mode = mode.into();
-        args
+        cli.command.into_bridge().expect("Bridge command expected")
     }
+
+    #[test]
+    fn desktop_commands_are_separate_from_bridge_creation() {
+        for args in [vec!["ui"], vec!["tray"], vec!["tray", "--background"]] {
+            let cli = Cli::try_parse_from(std::iter::once("guac-bridge").chain(args)).unwrap();
+            assert!(cli.command.into_bridge().is_none());
+        }
+    }
+
     #[test]
     fn reverse_endpoints_and_lifecycle_are_explicit() {
         let mut args = bridge(
@@ -337,7 +339,7 @@ mod tests {
     }
     #[test]
     fn local_and_remote_hosts_are_independent_and_legacy_name_is_accepted() {
-        for mode in ["tcp", "ssh", "llm", "rdp"] {
+        for mode in ["tcp", "ssh", "rdp"] {
             let defaults = bridge(mode, &["--port", "5432"]);
             assert_eq!(defaults.host, crate::options::default_host());
             for host in ["192.0.2.10", "0.0.0.0", "::1", "::"] {
@@ -373,7 +375,7 @@ mod tests {
     }
     #[test]
     fn supported_commands_require_start_url_and_allow_control_without_url() {
-        for mode in ["tcp", "ssh", "llm", "rdp"] {
+        for mode in ["tcp", "ssh", "rdp"] {
             assert!(Cli::try_parse_from(["guac-bridge", mode]).is_err());
             let args = bridge(mode, &["--user", "alice", "--port", "5432"]);
             assert_eq!(args.username.as_deref(), Some("alice"));
@@ -405,16 +407,16 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(["guac-bridge", "stop"].into_iter().chain(flags)).is_err());
         }
-        for mode in ["tcp", "ssh", "llm", "rdp"] {
+        for mode in ["tcp", "ssh", "rdp"] {
             assert!(Cli::try_parse_from(["guac-bridge", mode, "--stop"]).is_err());
         }
     }
     #[test]
-    fn removed_http_commands_and_https_flag_are_rejected() {
-        for mode in ["http", "https"] {
+    fn removed_commands_and_https_flag_are_rejected() {
+        for mode in ["http", "https", "llm"] {
             assert!(Cli::try_parse_from(["guac-bridge", mode, "https://gateway.example"]).is_err());
         }
-        for mode in ["tcp", "ssh", "llm", "rdp"] {
+        for mode in ["tcp", "ssh", "rdp"] {
             assert!(
                 Cli::try_parse_from(["guac-bridge", mode, "https://gateway.example", "--https"])
                     .is_err()
@@ -423,7 +425,7 @@ mod tests {
     }
     #[test]
     fn background_is_default_with_explicit_foreground_and_control_exceptions() {
-        for mode in ["tcp", "ssh", "llm", "rdp"] {
+        for mode in ["tcp", "ssh", "rdp"] {
             for (extra, managed) in [
                 (vec![], true),
                 (vec!["--foreground"], false),
@@ -471,8 +473,7 @@ mod tests {
     }
     #[test]
     fn presets_keep_defaults_and_independent_overrides() {
-        for (mode, local, remote) in [("ssh", 2222, 22), ("llm", 8000, 8000), ("rdp", 33899, 3389)]
-        {
+        for (mode, local, remote) in [("ssh", 2222, 22), ("rdp", 33899, 3389)] {
             let mut args = bridge(mode, &[]);
             args.validate().unwrap();
             assert_eq!((args.port(), args.remote_port()), (local, remote));
@@ -484,7 +485,7 @@ mod tests {
     }
     #[test]
     fn tcp_and_gateway_windows_are_independent() {
-        for mode in ["tcp", "ssh", "llm", "rdp"] {
+        for mode in ["tcp", "ssh", "rdp"] {
             for (flags, expected) in [
                 (vec![], (4, 8)),
                 (vec!["--window", "32"], (32, 8)),
@@ -520,7 +521,7 @@ mod tests {
     }
     #[test]
     fn gateway_options_are_shared_and_preserve_guacamole_default() {
-        for mode in ["tcp", "ssh", "llm", "rdp"] {
+        for mode in ["tcp", "ssh", "rdp"] {
             let mut args = bridge(mode, &["--port", "5432"]);
             args.validate().unwrap();
             assert_eq!(args.gateway, crate::options::Gateway::Guacamole);

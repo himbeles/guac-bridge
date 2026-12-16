@@ -34,7 +34,7 @@ jobs:
       matrix:
         os: [windows-2022, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with: {persist-credentials: false}
@@ -49,12 +49,9 @@ jobs:
           New-Item -ItemType Directory -Force crates/guac-bridge/assets
           Copy-Item linux-agent/guac-bridge-agent crates/guac-bridge/assets/guac-bridge-agent-linux-x86_64
           cargo xtask helper windows
-          cargo xtask build --prepared
+          cargo xtask desktop --prepared
       - run: cargo test --locked --workspace
       - run: python -m pip install aiohttp
-      - name: Install shared UI runtime for Windows tests
-        if: matrix.os != 'windows-2022'
-        run: ./scripts/install-ui-runtime.ps1
       - run: python tests/windows/probe.py
       - run: python -m unittest discover -s tests/windows -p 'test_*.py' -v
       - uses: actions/upload-artifact@v7

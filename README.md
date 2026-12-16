@@ -1,12 +1,19 @@
 # 🐸 Guac Bridge
 
 Access remote TCP services through a Guacamole or FortiGate gateway using your local
-applications: SSH, web clients, model APIs and Remote Desktop.
+applications, including SSH, web clients and Remote Desktop.
+
+## Version 6 beta
+
+Build the CLI and desktop manager with `cargo xtask desktop`, then run
+`target/release/guac-bridge ui`. See [Building](docs/building.md) for native
+dependencies and instructions for making a local wheel. The commands below
+install the latest published release.
 
 ## Install
 
 - **Windows x86-64:** run the installer from [Releases](https://github.com/himbeles/guac-bridge/releases).
-- **macOS (Apple Silicon) / Linux x86-64:** extract the native release archive and put `guac-bridge` on your `PATH`.
+- **macOS (Apple Silicon) / Linux x86-64:** extract the full native archive and put its directory on your `PATH`.
 - **Python/uv:** install the same native CLI with:
 
 ```shell
@@ -51,12 +58,10 @@ Or use a preset with default ports:
 | Preset | Local port | Remote port | Application connection |
 | --- | ---: | ---: | --- |
 | `ssh` | 2222 | 22 | `ssh -p 2222 USER@127.0.0.1` |
-| `llm` | 8000 | 8000 | Connect your model client to `127.0.0.1:8000` |
 | `rdp` | 33899 | 3389 | `mstsc /v:127.0.0.1:33899` |
 
 ```shell
 guac-bridge ssh CONNECTION_URL
-guac-bridge llm CONNECTION_URL
 guac-bridge rdp CONNECTION_URL
 ```
 
@@ -66,6 +71,7 @@ Multiple bridges can run on different local ports.
 ### Manage bridges
 
 ```shell
+guac-bridge ui
 guac-bridge list
 guac-bridge stop --port 5432
 guac-bridge stop all
@@ -73,9 +79,10 @@ guac-bridge stop all
 
 `list` shows active bridges. Stop one by its local port, or stop them all.
 
-On Windows, `guac-bridge tray` opens the manager with live counters and stop
-controls. Closing the manager leaves bridges running. See
-[Windows bridge manager](docs/tray.md).
+With the desktop package on Windows, macOS or Linux, starting or reusing a
+bridge also starts the tray. Open `guac-bridge ui` to see live traffic, start
+a bridge, or select **Stop All**. Closing the window leaves bridges running.
+See [Bridge manager](docs/tray.md).
 
 ## Update
 
@@ -98,7 +105,7 @@ For all commands and arguments, run `guac-bridge --help` or
 | --- | --- |
 | [Connections](docs/connections.md) | Server requirements, authentication and helper deployment |
 | [SSH config integration](docs/ssh-config.md) | Start bridges automatically from SSH aliases |
-| [Windows bridge manager](docs/tray.md) | Tray controls and desktop manager |
+| [Bridge manager](docs/tray.md) | Tray controls and desktop manager |
 | [Architecture](docs/architecture.md) | Components and data flow |
 | [Transport](docs/transport.md) | Framing and reliable delivery |
 | [Transport debugging](docs/transport-debugging.md) | Logs and troubleshooting |
@@ -109,7 +116,7 @@ For all commands and arguments, run `guac-bridge --help` or
 Run these commands from the repository root:
 
 ```shell
-cargo xtask build
+cargo xtask desktop
 cargo xtask check
 ```
 

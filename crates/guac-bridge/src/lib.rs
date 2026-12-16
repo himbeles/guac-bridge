@@ -366,6 +366,9 @@ mod client;
 mod credentials;
 #[cfg(feature = "client")]
 mod deploy;
+/// Authenticated management and startup used by the desktop companion.
+#[cfg(feature = "client")]
+pub mod desktop;
 #[cfg(feature = "client")]
 mod options;
 
@@ -386,9 +389,6 @@ mod usage;
 
 #[cfg(feature = "client")]
 mod maintenance;
-
-#[cfg(all(feature = "client", windows))]
-mod manager;
 
 /// Run the native CLI with an argv sequence including its executable name.
 ///

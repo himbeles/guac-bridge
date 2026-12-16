@@ -3,3 +3,9 @@ accepted = ["MIT", "Apache-2.0", "ISC", "BSD-3-Clause", "BSD-2-Clause", "Unicode
 targets = ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
 ignore-dev-dependencies = true
 workarounds = ["ring", "rustls", "cocoa"]
+
+[ksni]
+accepted = ["Unlicense"]
+
+[tiny-keccak]
+accepted = ["CC0-1.0"]

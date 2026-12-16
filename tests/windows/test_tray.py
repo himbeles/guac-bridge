@@ -1,4 +1,4 @@
-"""Native tray and WinUI manager smoke tests, including process lifetime and usage."""
+"""Native tray and GPUI manager smoke tests, including process lifetime and usage."""
 import ctypes
 from ctypes import wintypes as w
 import json
@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import socketserver
 import subprocess
-import sys
 import threading
 import time
 import unittest
@@ -90,7 +89,6 @@ class TrayTests(unittest.TestCase):
                 user32.PostMessageW(hwnd, 0x111, 105, 0)
                 wait_for(lambda: not user32.FindWindowW('GuacBridgeManager', None))
 
-    @unittest.skipIf(sys.getwindowsversion().build < 22000, 'WinUI bootstrap requires Windows 11 APIs')
     def test_prepare_update_waits_for_tray_process_exit(self):
         existing = user32.FindWindowW('GuacBridgeManager', None)
         if existing:
@@ -102,13 +100,12 @@ class TrayTests(unittest.TestCase):
             result = subprocess.run([str(BINARY), 'prepare-update'], capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(child.wait(timeout=3), 0)
-            self.assertFalse(manager(), 'Update must close the WinUI process too')
+            self.assertFalse(manager(), 'Update must close the GPUI process too')
         finally:
             if child.poll() is None:
                 child.terminate()
                 child.wait(timeout=5)
 
-    @unittest.skipIf(sys.getwindowsversion().build < 22000, 'WinUI bootstrap requires Windows 11 APIs')
     def test_discovery_singleton_hide_reopen_and_exit(self):
         # Previous bridge tests may already have launched this job's tray.
         existing = user32.FindWindowW('GuacBridgeManager', None)
@@ -136,10 +133,10 @@ class TrayTests(unittest.TestCase):
         worker.start()
         directory = Path(os.environ['LOCALAPPDATA']) / 'guac-bridge' / 'data'
         directory.mkdir(parents=True, exist_ok=True)
-        registration = directory / 'llm-65534.json'
+        registration = directory / 'ssh-65534.json'
         self.assertFalse(registration.exists(), 'Refusing to replace an existing registration')
         registration.write_text(json.dumps(dict(pid=os.getpid(), control=server.server_address[1],
-            token=token, identity='tray-smoke-test', username='frog-user', jump_url='https://guac.example/guacamole/#/client/MQBjAG15c3Fs?token=never-display', mode='llm', port=65534,
+            token=token, identity='tray-smoke-test', username='frog-user', jump_url='https://guac.example/guacamole/#/client/MQBjAG15c3Fs?token=never-display', mode='ssh', port=65534,
             target='smoke-test:8000', version='test', executable=str(BINARY), instance=str(uuid.uuid4()), log=None)))
         rdp_registration = directory / 'rdp-65533.json'
         self.assertFalse(rdp_registration.exists(), 'Refusing to replace an existing registration')
@@ -158,22 +155,22 @@ class TrayTests(unittest.TestCase):
             self.assertFalse(manager(), 'Background tray must not open the manager')
             subprocess.run([str(BINARY), 'tray'], check=True, timeout=10)
             window = wait_for(manager, timeout=30)
-            content = wait_for(lambda: (value if 'Total uploaded' in value else None)
+            content = wait_for(lambda: (value if 'Upload' in value else None)
                 if (value := ui(window)) else None, timeout=30)
-            self.assertIn('LLM', content)
+            self.assertIn('SSH', content)
             self.assertIn('RDP', content)
             self.assertIn('TCP', content)
-            self.assertIn('tcp://127.0.0.1:65532', content)
-            self.assertIn('rdp://127.0.0.1:65533', content)
-            self.assertIn('Gateway Type: Guacamole', content)
+            self.assertIn('Local 65532', content)
+            self.assertIn('Local 65533', content)
+            self.assertIn('Gateway Guacamole', content)
             self.assertNotIn('[Guacamole]', content)
             self.assertIn('2.0 KiB', content)
-            self.assertIn('Total downloaded', content)
+            self.assertIn('Download', content)
             self.assertIn('4.0 KiB', content)
             self.assertIn('https://guac.example/guacamole/#/client/MQBjAG15c3Fs', content)
             self.assertIn('frog-user', content)
-            self.assertIn('tcp://127.0.0.1:65534', content)
-            self.assertIn('tcp://smoke-test:8000 (on server)', content)
+            self.assertIn('127.0.0.1:65533', content)
+            self.assertIn('rdp-smoke-test:3389', content)
             self.assertNotIn('never-display', content)
             self.assertNotIn(token, content)
             self.assertNotIn('Bridge details', content)
@@ -184,9 +181,16 @@ class TrayTests(unittest.TestCase):
                 '-File', str(ROOT / 'tests/windows/uia.ps1'), '-Window', str(window),
                 '-Screenshot', str(ROOT / 'manager-preview.png')], check=True, timeout=20)
             # A second launch raises the same UI process.
-            subprocess.run([str(BINARY), 'tray'], check=True, timeout=10)
+            subprocess.run([str(BINARY), 'ui'], check=True, timeout=10)
             self.assertEqual(manager(), window)
-            ui(window, 'Stop selected…')
+            ui(window, 'Stop All')
+            dialog = wait_for(lambda: (value if 'Disconnect and stop' in (value := ui(window)) else None))
+            self.assertIn('Stop all 3 bridges?', dialog)
+            self.assertNotIn('stop', commands, 'Stop All must wait for confirmation')
+            ui(window, 'Cancel')
+            wait_for(lambda: 'Disconnect and stop' not in ui(window))
+            self.assertNotIn('stop', commands, 'Cancel must leave all bridges running')
+            ui(window, 'Stop bridge')
             self.assertIn('Disconnect and stop', ui(window))
             self.assertNotIn('stop', commands, 'Confirmation must precede stop')
             ui(window, 'Cancel')
@@ -199,7 +203,7 @@ class TrayTests(unittest.TestCase):
             enlarged = w.RECT()
             user32.GetWindowRect(window, ctypes.byref(enlarged))
             self.assertGreater(enlarged.right - enlarged.left, initial.right - initial.left)
-            self.assertIn('Total uploaded', ui(window))
+            self.assertIn('Upload', ui(window))
             user32.SendMessageW(window, 0x112, 0xF120, 0)
             # Both WM_CLOSE and X / Alt+F4 close only the manager process.
             for message, command in ((0x10, 0), (0x112, 0xF060)):

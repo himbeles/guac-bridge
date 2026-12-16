@@ -10,31 +10,6 @@ pub fn text() -> String {
     decoder
         .read_to_string(&mut text)
         .expect("Bundled license report must be valid UTF-8 gzip");
-    // The Windows installer carries Microsoft's redistributable terms separately.
-    #[cfg(windows)]
-    if let Ok(executable) = std::env::current_exe()
-        && let Some(parent) = executable.parent()
-        && let Ok(entries) = std::fs::read_dir(parent)
-    {
-        let mut paths: Vec<_> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        name.starts_with("Microsoft.")
-                            && (name.ends_with("-LICENSE.txt") || name.ends_with("-NOTICE.txt"))
-                    })
-            })
-            .collect();
-        paths.sort();
-        for path in paths {
-            if let Ok(license) = std::fs::read_to_string(&path) {
-                text.push_str(&format!("\n\n=== {} ===\n{license}", path.display()));
-            }
-        }
-    }
     text
 }
 

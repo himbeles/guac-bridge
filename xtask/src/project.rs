@@ -107,23 +107,3 @@ pub(crate) fn run(command: &mut Command) -> Result<()> {
     );
     Ok(())
 }
-
-#[cfg(windows)]
-pub(crate) fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
-    fs::create_dir_all(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        ensure!(
-            !kind.is_symlink(),
-            "Unexpected symlink in build payload: {}",
-            entry.path().display()
-        );
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
-        } else {
-            fs::copy(entry.path(), destination.join(entry.file_name()))?;
-        }
-    }
-    Ok(())
-}

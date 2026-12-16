@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "guac-bridge"
 dynamic = ["version"]
-description = "TCP forwarding with SSH, LLM and RDP presets through Guacamole and FortiGate, powered by Rust"
+description = "TCP forwarding with SSH and RDP presets through Guacamole and FortiGate, powered by Rust"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -26,5 +26,6 @@ bindings = "bin"
 python-source = "python"
 module-name = "guac_bridge"
 python-packages = ["guac_bridge"]
-targets = [{name="guac-bridge",kind="bin"}]
+features = ["desktop"]
+targets = [{name="guac-bridge",kind="bin"}, {name="guac-bridge-ui",kind="bin"}]
 include = [{path="crates/guac-bridge/assets/*",format="sdist"}, {path=".cargo/config.toml",format="sdist"}]

@@ -609,6 +609,20 @@ async fn benchmark_control(port: u16) -> Result<()> {
     Ok(())
 }
 
+fn destination(args: &BridgeOptions) -> Result<Option<guacamole::Destination>> {
+    match args.gateway {
+        crate::options::Gateway::Guacamole => guacamole::Destination::parse(args).map(Some),
+        crate::options::Gateway::Fortigate => {
+            fortigate::base(args)?;
+            Ok(None)
+        }
+    }
+}
+
+pub(crate) fn validate_gateway(args: &BridgeOptions) -> Result<()> {
+    destination(args).map(drop)
+}
+
 pub(crate) async fn serve(args: Arc<BridgeOptions>) -> Result<()> {
     let startup_guard = crate::maintenance::startup_guard()?;
     let mut resolved = (*args).clone();
@@ -617,12 +631,7 @@ pub(crate) async fn serve(args: Arc<BridgeOptions>) -> Result<()> {
         resolved.server_user = Some(crate::credentials::server_username(&args)?);
     }
     let args = Arc::new(resolved);
-    let destination = if is_fortigate {
-        fortigate::base(&args)?;
-        None
-    } else {
-        Some(guacamole::Destination::parse(&args)?)
-    };
+    let destination = destination(&args)?;
     #[cfg(unix)]
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     #[cfg(windows)]
@@ -641,11 +650,8 @@ pub(crate) async fn serve(args: Arc<BridgeOptions>) -> Result<()> {
     })?)
     };
 
-    #[cfg(windows)]
-    if !args.benchmark_control
-        && let Err(error) = crate::tray::launch()
-    {
-        crate::diagnostics::event(&format!("Cannot start tray: {error:#}"));
+    if !args.benchmark_control {
+        crate::tray::launch_if_available();
     }
     let guacamole::Session {
         socket,

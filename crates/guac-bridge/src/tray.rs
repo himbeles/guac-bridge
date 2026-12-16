@@ -1,4 +1,16 @@
-//! Native Windows notification icon and bridge manager. Polling never runs on the UI thread.
+//! Keep the native Windows notification icon. On Unix the GPUI companion hosts the tray.
+#[cfg(unix)]
+pub(crate) mod unix;
+
+pub(crate) fn launch_if_available() {
+    #[cfg(windows)]
+    let result = launch();
+    #[cfg(unix)]
+    let result = unix::run(true);
+    if let Err(error) = result {
+        crate::diagnostics::event(&format!("Cannot start tray: {error:#}"));
+    }
+}
 #[cfg(windows)]
 pub(crate) fn launch() -> anyhow::Result<()> {
     let null = std::fs::OpenOptions::new()
@@ -15,15 +27,13 @@ pub(crate) fn run(background: bool) -> anyhow::Result<()> {
     {
         windows::run(background)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        let _ = background;
-        anyhow::bail!("The tray UI is available on Windows")
+        unix::run(background)
     }
 }
 
-#[cfg(any(windows, test))]
-pub(crate) fn bytes(n: f64) -> String {
+pub fn bytes(n: f64) -> String {
     if n < 1024.0 {
         format!("{n:.0} B")
     } else if n < 1048576.0 {
@@ -34,8 +44,7 @@ pub(crate) fn bytes(n: f64) -> String {
         format!("{:.2} GiB", n / 1073741824.0)
     }
 }
-#[cfg(any(windows, test))]
-pub(crate) fn rates(old: &crate::usage::Snapshot, new: &crate::usage::Snapshot) -> (f64, f64) {
+pub fn rates(old: &crate::usage::Snapshot, new: &crate::usage::Snapshot) -> (f64, f64) {
     let elapsed = new.uptime_ms.saturating_sub(old.uptime_ms) as f64 / 1000.0;
     if elapsed <= 0.0 {
         return (0.0, 0.0);
@@ -71,6 +80,7 @@ mod windows {
     const STOP_ALL: usize = 102;
     struct Host {
         manager: Option<crate::child_process::Child>,
+        stop_dialog: Option<std::thread::JoinHandle<()>>,
         taskbar: u32,
         retries: u32,
     }
@@ -104,15 +114,10 @@ mod windows {
                 let mut title = [0u16; 128];
                 let count = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
                 if String::from_utf16_lossy(&title[..count.max(0) as usize])
-                    == crate::manager::TITLE
+                    == crate::desktop::TITLE
                 {
                     search.hwnd = hwnd;
                     return 0;
-                }
-                // Bootstrap prerequisite dialogs belong to the manager too.
-                // Raise them on another click and dismiss them during shutdown.
-                if search.hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
-                    search.hwnd = hwnd;
                 }
             }
             1
@@ -139,7 +144,7 @@ mod windows {
                     SetForegroundWindow(hwnd);
                 }
             } else if host.retries > 0 {
-                // Closing the last WinUI window precedes process exit. Preserve
+                // Closing the last window precedes process exit. Preserve
                 // an immediate reopen request without blocking the tray loop.
                 host.retries -= 1;
                 unsafe {
@@ -153,8 +158,13 @@ mod windows {
             .create(true)
             .truncate(true)
             .open(background::directory()?.join("manager.log"))?;
-        let mut command = Command::new(std::env::current_exe()?);
-        command.arg("manager");
+        let companion = crate::desktop::sibling("guac-bridge-ui")?;
+        ensure!(
+            companion.is_file(),
+            "Install guac-bridge-ui.exe alongside guac-bridge.exe, or build both with cargo xtask desktop."
+        );
+        let mut command = Command::new(companion);
+        command.arg("--tray-hosted");
         let null = OpenOptions::new().read(true).write(true).open("NUL")?;
         host.manager = Some(crate::child_process::spawn(
             &command, &null, &log, 0x08000000,
@@ -176,6 +186,38 @@ mod windows {
             );
         }
     }
+    // Keep inspection and stop requests off the notification area thread.
+    // The confirmation applies only to the instances inspected here, even if
+    // a bridge starts or is replaced while the native dialog is open.
+    fn confirm_stop_all() -> Result<()> {
+        let bridges = background::bridges()?;
+        let count = bridges.iter().filter(|b| b.online).count();
+        if count == 0 {
+            message("No running bridges to stop.", false);
+            return Ok(());
+        }
+        let question = if count == 1 {
+            "Stop the only running bridge?".into()
+        } else {
+            format!("Stop all {count} bridges?")
+        };
+        let answer = unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                wide(&format!(
+                    "{question} Any active connections will disconnect."
+                ))
+                .as_ptr(),
+                w!("Guac Bridge"),
+                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            )
+        };
+        if answer == IDYES {
+            crate::desktop::stop_bridges(&bridges)?;
+        }
+        Ok(())
+    }
+
     unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
         unsafe {
             if msg == WM_CLOSE {
@@ -220,24 +262,16 @@ mod windows {
                         DestroyWindow(hwnd);
                     }
                     STOP_ALL
-                        if MessageBoxW(
-                            hwnd,
-                            w!("Stop all bridges? All active connections will disconnect."),
-                            w!("Guac Bridge"),
-                            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-                        ) == IDYES =>
+                        if (*ptr)
+                            .stop_dialog
+                            .as_ref()
+                            .is_none_or(|task| task.is_finished()) =>
                     {
-                        std::thread::spawn(|| {
-                            let result = background::bridges().and_then(|bridges| {
-                                for bridge in bridges {
-                                    bridge.stop()?;
-                                }
-                                Ok(())
-                            });
-                            if let Err(e) = result {
+                        (*ptr).stop_dialog = Some(std::thread::spawn(|| {
+                            if let Err(e) = confirm_stop_all() {
                                 message(&format!("Could not stop all bridges: {e:#}"), true);
                             }
-                        });
+                        }));
                     }
                     _ => {}
                 },
@@ -348,6 +382,7 @@ mod windows {
         }
         let mut host = Box::new(Host {
             manager: None,
+            stop_dialog: None,
             taskbar: 0,
             retries: 0,
         });
@@ -402,7 +437,7 @@ mod windows {
                 }
                 ensure!(
                     Instant::now() < deadline,
-                    "Manager did not close; close its runtime or confirmation dialogs and retry"
+                    "Manager did not close. Close its window and retry."
                 );
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -416,6 +451,8 @@ pub(crate) fn shutdown() -> anyhow::Result<()> {
     {
         windows::shutdown()?;
     }
+    #[cfg(unix)]
+    unix::shutdown()?;
     Ok(())
 }
 

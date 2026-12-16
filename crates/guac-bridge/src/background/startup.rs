@@ -45,7 +45,7 @@ impl StartupLog {
         Ok(progressed)
     }
 }
-pub(crate) fn handle(mut args: BridgeOptions) -> Result<()> {
+pub(crate) fn handle(mut args: BridgeOptions, executable: &std::path::Path) -> Result<()> {
     let dir = directory()?;
     let lock = OpenOptions::new()
         .create(true)
@@ -57,10 +57,6 @@ pub(crate) fn handle(mut args: BridgeOptions) -> Result<()> {
     if let Ok(s) = state(&args)
         && request(&s, "status").is_ok()
     {
-        #[cfg(windows)]
-        if !args.status {
-            crate::tray::launch()?;
-        }
         if args.status {
             crate::console::line(&format!(
                 "Bridge running on {} (PID {})",
@@ -90,6 +86,9 @@ pub(crate) fn handle(mut args: BridgeOptions) -> Result<()> {
                 )
             }
         );
+        if !args.non_interactive {
+            crate::tray::launch_if_available();
+        }
         crate::console::line(&format!(
             "Bridge already running on {}",
             args.listening_endpoint()
@@ -117,8 +116,7 @@ pub(crate) fn handle(mut args: BridgeOptions) -> Result<()> {
         serde_json::json!({"gateway_password":password, "server_password":server_password})
             .to_string()
     };
-    let exe = std::env::current_exe()?;
-    let mut command = Command::new(&exe);
+    let mut command = Command::new(executable);
     command
         .arg(args.mode.as_str())
         .arg(args.url.as_deref().context("URL is required")?);
@@ -205,6 +203,8 @@ pub(crate) fn handle(mut args: BridgeOptions) -> Result<()> {
     let mut child = {
         use std::{os::unix::process::CommandExt, process::Stdio};
         command
+            .env_remove("GUAC_BRIDGE_PASSWORD")
+            .env_remove("GUAC_BRIDGE_SERVER_PASSWORD")
             .stdin(Stdio::piped())
             .stdout(Stdio::from(log.try_clone()?))
             .stderr(Stdio::from(log))
@@ -242,6 +242,13 @@ pub(crate) fn handle(mut args: BridgeOptions) -> Result<()> {
                 s.pid,
                 log_path.display()
             ));
+            // The desktop process can outlive its managed Unix children.
+            #[cfg(unix)]
+            if args.non_interactive {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
             return Ok(());
         }
         if Instant::now() > deadline {

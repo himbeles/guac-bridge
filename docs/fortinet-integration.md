@@ -11,7 +11,7 @@ not a native FortiClient VPN connection.
 guac-bridge ssh https://gateway.example --gateway fortigate --user PORTAL_USER --server-host server.internal --server-user SERVER_USER --server-os windows
 ```
 
-Use `tcp` as the general command, or the `ssh`, `llm` and `rdp` presets, with
+Use `tcp` as the general command, or the `ssh` and `rdp` presets, with
 the same gateway/server options. TCP requires either `--port` or `--remote-port`;
 a single supplied value is used for both ends. For example:
 
@@ -34,8 +34,8 @@ service installation or remote internet access.
 | `--remote-host`, `--remote-port` | Loopback TCP service reached by the helper |
 | `--host`, `--port` | Local listener used by your application (127.0.0.1 by default) |
 
-The server SSH port defaults to 22. Preset service ports are SSH 22,
-LLM 8000 and RDP 3389. Generic TCP requires an explicit port. HTTPS uses TCP
+The server SSH port defaults to 22. Preset service ports are SSH 22 and RDP 3389.
+Generic TCP requires an explicit port. HTTPS uses TCP
 port 443 when selected by the user; the application performs TLS.
 Remote Desktop connects directly to the local RDP listener. No extra SSH client
 or SSH `LocalForward` is needed; the gateway SSH session still starts the helper.

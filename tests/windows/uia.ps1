@@ -1,4 +1,4 @@
-# Use Windows' built-in UI Automation to inspect native WinUI controls cross-process.
+# Use Windows' built-in UI Automation to inspect GPUI controls via AccessKit cross-process.
 param([long]$Window, [string]$Invoke, [string]$Screenshot)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient

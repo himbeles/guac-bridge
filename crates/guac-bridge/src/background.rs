@@ -300,9 +300,8 @@ async fn control_connection(
 
 /// A registration is only considered live after its authenticated socket responds.
 /// Never remove an unresponsive registration or terminate a PID from this data.
-#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone)]
-pub(crate) struct Bridge {
+pub struct Bridge {
     state: State,
     pub key: String,
     pub instance: String,
@@ -311,6 +310,29 @@ pub(crate) struct Bridge {
     pub online: bool,
 }
 impl Bridge {
+    pub fn reverse(&self) -> bool {
+        self.state.reverse
+    }
+    pub fn listener(&self) -> String {
+        if self.reverse() {
+            self.state.target.clone()
+        } else {
+            SocketAddr::new(self.state.host, self.state.port).to_string()
+        }
+    }
+    pub fn service(&self) -> String {
+        if self.reverse() {
+            SocketAddr::new(self.state.host, self.state.port).to_string()
+        } else {
+            self.state.target.clone()
+        }
+    }
+    pub fn server(&self) -> Option<String> {
+        self.state
+            .server_host
+            .as_deref()
+            .map(|host| crate::options::endpoint(host, self.state.server_port))
+    }
     pub fn destination(&self) -> String {
         display_url(&self.state.jump_url)
     }
@@ -378,10 +400,9 @@ impl Bridge {
     pub fn user(&self) -> &str {
         &self.state.username
     }
-    pub fn stop(&self) -> Result<()> {
+    pub(crate) fn stop(&self) -> Result<()> {
         request(&self.state, "stop")
     }
-    #[cfg(windows)]
     pub fn log_path(&self) -> Option<&PathBuf> {
         self.state.log.as_ref()
     }
@@ -416,7 +437,6 @@ fn display_url(value: &str) -> String {
 fn service_label(mode: &str) -> &str {
     match mode {
         "ssh" => "SSH",
-        "llm" => "LLM",
         "rdp" => "RDP",
         _ => "TCP",
     }
@@ -500,7 +520,7 @@ fn single_line(value: &str) -> String {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
 }
-pub(crate) fn bridges() -> Result<Vec<Bridge>> {
+pub fn bridges() -> Result<Vec<Bridge>> {
     let mut result = Vec::new();
     for entry in fs::read_dir(directory()?)? {
         let path = entry?.path();
@@ -523,8 +543,8 @@ pub(crate) fn bridges() -> Result<Vec<Bridge>> {
         let Ok(state) = serde_json::from_slice::<State>(&bytes) else {
             continue;
         };
-        // Discover old HTTP registrations so update preparation and manager stop
-        // controls can still close them after the public HTTP command is removed.
+        // Retired HTTP and LLM presets are plain TCP routes. Keep discovering
+        // their registrations for stop, manager and update operations.
         if !["tcp", "ssh", "llm", "rdp", "http"].contains(&state.mode.as_str())
             || state.port == 0
             || state.instance.is_empty()
@@ -546,31 +566,21 @@ pub(crate) fn bridges() -> Result<Vec<Bridge>> {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok());
         let online = usage.is_some();
-        result.push(Bridge {
+        let mut bridge = Bridge {
             key: key.into(),
             instance: state.instance.clone(),
-            label: format!(
-                "[{}]  {} → {}",
-                if state.reverse {
-                    "Reverse TCP"
-                } else {
-                    service_label(&state.mode)
-                },
-                if state.reverse {
-                    state.target.clone()
-                } else {
-                    SocketAddr::new(state.host, state.port).to_string()
-                },
-                if state.reverse {
-                    SocketAddr::new(state.host, state.port).to_string()
-                } else {
-                    state.target.clone()
-                }
-            ),
+            label: String::new(),
             state,
             usage,
             online,
-        });
+        };
+        bridge.label = format!(
+            "[{}]  {} → {}",
+            bridge.bridge_type(),
+            bridge.listener(),
+            bridge.service()
+        );
+        result.push(bridge);
     }
     result.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(result)
@@ -741,6 +751,63 @@ mod control_tests {
         assert_eq!(bridge.local_url(), "ssh://[::1]:2222");
         assert_eq!(crate::options::endpoint("::1", 22), "[::1]:22");
     }
+    #[test]
+    fn desktop_stop_uses_confirmed_tokens_and_continues_after_failure() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let control = listener.local_addr().unwrap().port();
+        let bridge = |token, online| {
+            let state = serde_json::from_value(serde_json::json!({
+                "pid": 1, "control": control, "token": token, "identity": "id", "username": "u",
+                "jump_url": "https://gateway.example", "mode": "ssh", "port": 2222,
+                "target": "127.0.0.1:22", "version": "test", "executable": "exe", "instance": "i"
+            }))
+            .unwrap();
+            Bridge {
+                state,
+                label: "SSH".into(),
+                key: "ssh-2222".into(),
+                instance: "i".into(),
+                usage: None,
+                online,
+            }
+        };
+        let targets = [
+            bridge("stale", true),
+            bridge("offline", false),
+            bridge("current", true),
+        ];
+        let (sender, received) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            for mut stream in listener.incoming().take(2).map(Result::unwrap) {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["command"], "stop");
+                sender
+                    .send(request["token"].as_str().unwrap().to_string())
+                    .unwrap();
+                if request["token"] == "current" {
+                    writeln!(stream, "OK").unwrap();
+                }
+            }
+        });
+        let error = crate::desktop::stop_bridges(&targets)
+            .unwrap_err()
+            .to_string();
+        for expected in ["stale", "current"] {
+            assert_eq!(
+                received.recv_timeout(Duration::from_secs(2)).unwrap(),
+                expected
+            );
+        }
+        worker.join().unwrap();
+        assert!(error.contains("SSH"));
+        assert!(!error.contains("stale"));
+    }
+
     #[test]
     fn display_urls_keep_connection_navigation_and_remove_secrets() {
         assert_eq!(

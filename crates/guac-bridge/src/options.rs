@@ -86,10 +86,10 @@ pub(crate) struct BridgeOptions {
     /// Listen on the remote helper and forward connections to a service on this client (tcp only).
     #[arg(long, help_heading = "Endpoints")]
     pub reverse: bool,
-    /// Client TCP port: listener normally, service destination with --reverse. For tcp, a single supplied port sets both ends. Preset defaults: SSH 2222, LLM 8000, RDP 33899.
+    /// Client TCP port: listener normally, service destination with --reverse. For tcp, a single supplied port sets both ends. Preset defaults: SSH 2222 and RDP 33899.
     #[arg(long = "port", help_heading = "Endpoints")]
     pub port: Option<u16>,
-    /// Helper TCP port: service normally, listener with --reverse. For tcp, a single supplied port sets both ends. Preset defaults: SSH 22, LLM 8000, RDP 3389.
+    /// Helper TCP port: service normally, listener with --reverse. For tcp, a single supplied port sets both ends. Preset defaults: SSH 22 and RDP 3389.
     #[arg(long = "remote-port", help_heading = "Endpoints")]
     pub remote_port: Option<u16>,
     /// Helper-side address: loopback service normally, listening IP with --reverse.
@@ -167,6 +167,9 @@ pub(crate) struct BridgeOptions {
     pub input_chunk: usize,
     #[arg(skip)]
     pub resolved_password: Option<String>,
+    /// Desktop callers must never fall back to a prompt on the launching terminal.
+    #[arg(skip)]
+    pub non_interactive: bool,
 }
 impl BridgeOptions {
     pub fn listening_endpoint(&self) -> String {
@@ -188,7 +191,6 @@ impl BridgeOptions {
         }
         let defaults = match self.mode.as_str() {
             "ssh" => (2222, 22),
-            "llm" => (8000, 8000),
             "rdp" => (33899, 3389),
             _ => (0, 0),
         };

@@ -141,12 +141,17 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         (directory/'http-8000.json').write_text(json.dumps(old))
         text=await listing()
         self.assertIn('tcp://127.0.0.1:8000',text)
+        old.update(mode='llm',port=8001,target='127.0.0.1:8000',instance='old-llm')
+        (directory/'llm-8001.json').write_text(json.dumps(old))
+        text=await listing()
+        self.assertIn('tcp://127.0.0.1:8001',text)
+        self.assertNotIn('LLM',text)
         self.assertIn('TCP',text)
 
 
     async def test_prepare_update_stops_all_foreground_bridges(self):
         target = await self.target(self.echo)
-        for mode in ('tcp', 'ssh', 'llm', 'rdp'):
+        for mode in ('tcp', 'ssh', 'rdp'):
             child = await self.child('--port', '0', '--remote-port', target, mode=mode)
             while b'Bridge ready on ' not in await asyncio.wait_for(child.stderr.readline(), 20):
                 self.assertIsNone(child.returncode)
@@ -192,10 +197,91 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(code, 0, text)
         self.assertIn('Bridges and tray stopped', text)
 
+    async def test_update_waits_without_filling_a_busy_managers_queue(self):
+        import fcntl
+        import socket
+        directory = self.home/'data'/'guac-bridge'
+        directory.mkdir(parents=True)
+        with (directory/'manager.lock').open('w') as lock, \
+                socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            receiver.bind(str(directory/'manager.sock'))
+            receiver.setblocking(False)
+            process = await asyncio.create_subprocess_exec(
+                str(BINARY), 'prepare-update', env=self.env(),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            self.children.append(process)
+            message = await asyncio.wait_for(asyncio.get_running_loop().sock_recv(receiver, 8), 3)
+            self.assertEqual(message, b'quit')
+            # Keep the host lock while the window finishes initializing.
+            await asyncio.sleep(.35)
+            self.assertIsNone(process.returncode)
+            with self.assertRaises(BlockingIOError):
+                receiver.recv(8)
+        output, _ = await asyncio.wait_for(process.communicate(), 5)
+        self.assertEqual(process.returncode, 0, output)
+
+    async def test_tray_launch_on_create_reuse_and_foreground(self):
+        # The probe stands in for the desktop binary. A graphical session is
+        # unnecessary, and the test cannot open or stop the user's desktop.
+        client = self.home / 'guac-bridge'
+        marker = self.home / 'launches'
+        shutil.copy2(BINARY, client)
+        companion = self.home / 'guac-bridge-ui'
+        companion.write_text(
+            '#!/bin/sh\n'
+            'if [ -n "$GUAC_BRIDGE_PASSWORD$GUAC_BRIDGE_SERVER_PASSWORD" ]; then '
+            'echo unexpected-password >> "$HOME/launches"; fi\n'
+            'printf "%s\\n" "$*" >> "$HOME/launches"\n')
+        companion.chmod(0o700)
+        env = dict(self.env(), DISPLAY=':test', GUAC_BRIDGE_SERVER_PASSWORD='test')
+        port, target = await self.free_port(), await self.target(self.echo)
+        args = ['ssh', self.url, '--user', 'test', '--no-keyring', '--startup-delay', '0',
+                '--port', str(port), '--remote-port', str(target)]
+
+        async def run(*command):
+            process = await asyncio.create_subprocess_exec(
+                str(client), *command, env=env, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE)
+            self.children.append(process)
+            stdout, stderr = await asyncio.wait_for(process.communicate(), 30)
+            self.assertEqual(process.returncode, 0, stdout + stderr)
+            return stdout + stderr
+
+        async def expect_launches(count):
+            for _ in range(150):
+                if marker.exists() and len(marker.read_text().splitlines()) >= count:
+                    break
+                await asyncio.sleep(.02)
+            self.assertTrue(marker.exists(), 'No desktop companion launch')
+            self.assertEqual(marker.read_text().splitlines(), ['--background'] * count)
+
+        try:
+            self.assertIn(b'Bridge ready', await run(*args))
+            await expect_launches(1)
+            self.assertIn(b'already running', await run(*args))
+            await expect_launches(2)
+            await run('ssh', '--status', '--port', str(port))
+            await run('list')
+            await run('stop', '--port', str(port))
+            await expect_launches(2)
+            foreground = await asyncio.create_subprocess_exec(
+                str(client), *args, '--foreground', env=env, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE)
+            self.children.append(foreground)
+            await expect_launches(3)
+            await asyncio.wait_for(foreground.stderr.readuntil(b'Bridge ready'), 30)
+            await self.roundtrip(port, b'foreground bridge with desktop companion')
+            await run('stop', '--port', str(port))
+            self.assertEqual(await asyncio.wait_for(foreground.wait(), 10), 0)
+            await expect_launches(3)
+        finally:
+            await self.stop_bridge(all=True)
+
     async def test_tray_registration_usage_and_authenticated_stop(self):
         import re
         target = await self.target(self.echo)
-        for mode in ('tcp', 'ssh', 'llm', 'rdp'):
+        for mode in ('tcp', 'ssh', 'rdp'):
             with self.subTest(mode=mode):
                 child = await self.child('--port', '0', '--remote-port', target, mode=mode)
                 while True:
@@ -260,7 +346,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reliable_recovers_loss_corruption_and_duplicates_for_all_commands(self):
         target = await self.target(self.echo)
-        for mode in ('tcp', 'ssh', 'llm', 'rdp'):
+        for mode in ('tcp', 'ssh', 'rdp'):
             with self.subTest(mode=mode):
                 child, port = await self.bridge(target, mode)
                 term = self.gateway.terminals[-1]
@@ -897,8 +983,12 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
     async def test_rdp_defaults_to_background_and_reuses_bridge(self):
         await self.managed_lifetime('rdp')
 
-    async def test_llm_preset_preserves_background_reuse(self):
-        await self.managed_lifetime('llm')
+    async def test_retired_llm_command_is_unavailable(self):
+        child = await self.child('--port', '8000', mode='llm')
+        stdout, stderr = await asyncio.wait_for(child.communicate(), 5)
+        self.assertNotEqual(child.returncode, 0)
+        self.assertIn(b"unrecognized subcommand 'llm'", stdout + stderr)
+        self.assertFalse(self.gateway.terminals)
 
     async def test_tcp_single_port_forms_reuse_the_same_bridge(self):
         dummy = await asyncio.start_server(lambda r,w:w.close(),'127.0.0.1',0)
@@ -926,7 +1016,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
     async def test_root_stop_all_stops_multiple_presets(self):
         import re
         children=[]
-        for mode in ['ssh','llm','tcp']:
+        for mode in ['ssh','rdp','tcp']:
             target=await self.target(self.echo)
             child=await self.child('--port','0','--remote-port',target,mode=mode)
             children.append(child)

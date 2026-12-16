@@ -117,7 +117,32 @@ fn quote(value: &OsStr) -> io::Result<Vec<u16>> {
     Ok(result)
 }
 
-/// Spawn an internal executable with inherited environment/cwd and explicit stdio.
+// The CLI can read passwords from the environment, but the tray, manager
+// and managed child must not keep those variables alive. The managed child
+// receives only its own credentials over the private stdin pipe.
+fn child_environment() -> Option<Vec<u16>> {
+    let passwords = ["GUAC_BRIDGE_PASSWORD", "GUAC_BRIDGE_SERVER_PASSWORD"];
+    if !passwords.iter().any(|key| std::env::var_os(key).is_some()) {
+        return None;
+    }
+    let mut block = Vec::new();
+    for (name, value) in std::env::vars_os() {
+        if passwords.iter().any(|key| name.eq_ignore_ascii_case(key)) {
+            continue;
+        }
+        block.extend(name.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    Some(block)
+}
+
+/// Spawn an internal executable with filtered environment and explicit stdio.
 /// The Command is used only for its program/arguments; other settings are rejected.
 pub(crate) fn spawn(
     command: &Command,
@@ -142,6 +167,7 @@ pub(crate) fn spawn(
     let input = inheritable(stdin)?;
     let output = inheritable(output)?;
     let handles = [input.as_raw_handle(), output.as_raw_handle()];
+    let environment = child_environment();
     // SAFETY: all pointers reference live, correctly aligned buffers. The handle list contains
     // only valid inheritable duplicates owned until CreateProcessW finishes. Its stdio handles
     // and attribute backing storage outlive that call; RAII releases all temporary resources.
@@ -183,8 +209,10 @@ pub(crate) fn spawn(
             ptr::null(),
             ptr::null(),
             1,
-            flags | EXTENDED_STARTUPINFO_PRESENT,
-            ptr::null(),
+            flags | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+            environment
+                .as_ref()
+                .map_or(ptr::null(), |env| env.as_ptr().cast()),
             ptr::null(),
             &startup.StartupInfo,
             &mut info,

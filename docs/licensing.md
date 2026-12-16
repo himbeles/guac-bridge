@@ -2,7 +2,7 @@
 
 Guac Bridge's own code, documentation, website and frog artwork are licensed under
 [MIT](../LICENSE), copyright © 2026 Luis Riegger. This project license does not
-replace the licenses of dependencies or Microsoft redistributables.
+replace the licenses of dependencies.
 
 ## Where to find the terms
 
@@ -10,11 +10,9 @@ replace the licenses of dependencies or Microsoft redistributables.
   This command runs locally without a gateway connection.
 - **Helpers:** their notices accompany the client distributions. Deployment sends
   the helper executable; license viewing is provided by the client.
-- **Windows manager and tray:** select **Licenses…** to open the same notices.
-  Installed Microsoft package licenses and notices are included in this view.
+- **Desktop manager:** select **Licenses** to open the same notices.
 - **Native archives:** `LICENSE` and `THIRD-PARTY-NOTICES.txt` accompany the executable.
-- **Installer:** these files and each bundled Microsoft package's `LICENSE` and
-  `NOTICE` are installed alongside the executable.
+- **Installer:** both files are installed alongside the executables.
 - **Wheels/PyPI:** the project license expression is MIT; both license texts are
   declared as `License-File` entries and carried in the wheel's `.dist-info/licenses`
   directory. Source distributions and Cargo packages carry them too.
@@ -29,10 +27,9 @@ unmodified source, including the MPL-2.0 `option-ext` component. Vendored D-Bus 
 used under its AFL-2.1 option; OpenSSL and ring carry their native component terms.
 The Rust standard-library report includes its bundled component notices.
 
-The Windows installer additionally redistributes Microsoft's Windows App Runtime
-and WebView2 SDK components under their own terms, with the original package
-LICENSE and NOTICE files. Portable packages and wheels use the separately installed
-shared runtime and do not redistribute these DLLs.
+The Linux wheel can bundle X11 and input libraries. Review the libraries added
+by maturin when changing the build image or reducing dependencies. Their notices
+are in `licensing/linux-wheel-notices.txt` and included in the report.
 
 ## Updating the report
 
@@ -55,8 +52,7 @@ nor cargo-about for license display.
 
 Release CI checks the recorded inputs, toolchain and output hashes. It verifies
 actual wheels, source distributions and portable archives and tests the installed
-Windows license payload. Unknown dependency licenses or missing Microsoft notices
-fail generation/build instead of silently omitting them.
+Windows license payload. Unknown dependency licenses fail generation.
 
 Published PyPI files are immutable. Releases starting with v5.0.4 carry the full
 notice report. Existing v5.0.3 wheels carry the project MIT license but lack the

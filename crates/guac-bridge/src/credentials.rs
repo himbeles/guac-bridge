@@ -59,7 +59,9 @@ fn read_password(args: &BridgeOptions, user: &str, server: bool) -> Result<Strin
     } else {
         "GUAC_BRIDGE_PASSWORD"
     };
-    if let Ok(value) = std::env::var(variable) {
+    if !args.non_interactive
+        && let Ok(value) = std::env::var(variable)
+    {
         return Ok(value);
     }
     if !args.no_keyring {
@@ -76,6 +78,9 @@ fn read_password(args: &BridgeOptions, user: &str, server: bool) -> Result<Strin
     } else {
         args.gateway.name()
     };
+    if args.non_interactive {
+        bail!("No saved {label} password available. Enter it in New bridge.");
+    }
     rpassword::prompt_password(format!("{label} password: "))
         .context("Cannot read password from the console")
 }

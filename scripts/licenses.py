@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'crates/guac-bridge/assets'
 REPORT = ASSETS / 'THIRD-PARTY-NOTICES.txt'
 MANIFEST = ROOT / 'licensing/manifest.json'
-INPUTS = ('Cargo.lock', 'licensing/about.toml', 'licensing/notices.hbs', 'scripts/licenses.py', 'LICENSE')
+INPUTS = ('Cargo.lock', 'licensing/about.toml', 'licensing/notices.hbs',
+          'licensing/linux-wheel-notices.txt', 'scripts/licenses.py', 'LICENSE')
 
 
 def digest(path):
@@ -81,6 +82,7 @@ def main():
         for filename in files:
             report += f'\n=== {name} {package["version"]}: {filename} ===\n'
             report += (source / filename).read_text() + '\n'
+    report += '\n' + (ROOT / 'licensing/linux-wheel-notices.txt').read_text()
     version = run('rustc', '--version').strip()
     sysroot = Path(run('rustc', '--print', 'sysroot').strip())
     rust = RustNotices()
@@ -88,6 +90,8 @@ def main():
     report += '\nRUST STANDARD LIBRARY AND BUNDLED COMPONENTS\n' + version + '\n'
     report += f'Source: https://github.com/rust-lang/rust/tree/{version.split()[1]}/library\n'
     report += re.sub(r'\n[ \t]*\n(?:[ \t]*\n)+', '\n\n', ''.join(rust.parts)).strip() + '\n'
+    # Keep upstream notice text while avoiding whitespace-only patch errors.
+    report = re.sub(r'[ \t]+$', '', report, flags=re.MULTILINE)
     REPORT.write_text(report, encoding='utf-8')
     REPORT.with_suffix('.txt.gz').write_bytes(gzip.compress(report.encode('utf-8'), mtime=0))
     (ASSETS / 'LICENSE').write_bytes((ROOT / 'LICENSE').read_bytes())

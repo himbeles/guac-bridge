@@ -1,73 +1,58 @@
-# Windows bridge manager
+# Bridge manager
 
-A single native Windows tray icon starts automatically when a TCP, SSH, LLM or RDP bridge
-opens its local listener, including the default background startup and `--foreground` sessions.
-It also reappears when an existing background bridge is reused. Bridges enter
-the list once their remote helper is ready. The tray, manager and installer use
-the frog icon; Windows controls use native visual styles and Segoe UI. Open the bridge
-manager by clicking the icon, or run:
+Run `guac-bridge ui` or `guac-bridge tray` to open the desktop manager. A
+second launch raises the existing window. On Windows the installer also adds
+**Guac Bridge Manager** to the Start menu.
 
-```powershell
-guac-bridge tray
-```
+## Tray and window
 
-The installer also adds **Guac Bridge Manager** to the Start menu. The portable
-and Python installations use the same command.
+Starting a bridge from the CLI starts the tray automatically, including
+`--foreground` sessions. Reusing an existing background bridge brings the
+tray back if it was closed. This leaves the manager window closed until you
+ask to see it. A bridge enters the list when its helper is ready.
 
-Select **Licenses…** in the manager or tray to view the project and dependency
-terms, including installed Microsoft runtime notices. See [Licensing](licensing.md).
+- **Windows** uses the native notification icon. Click the frog to open the
+  manager. The tray host launches the GPUI window in a separate process.
+- **macOS** uses a status item in the menu bar.
+- **Linux** uses a StatusNotifierItem over session D-Bus. On a desktop
+  without an indicator host, open the window with `guac-bridge ui`.
+  Headless sessions can run CLI bridges without starting the UI.
 
-## Windows UI runtime
+Keep `guac-bridge` and `guac-bridge-ui` together. The desktop packages include
+both. On Linux and macOS the companion also owns the tray. Closing the window
+keeps bridges and the tray running. **Exit tray (keep bridges running)** exits
+the desktop interface. Use the CLI or start a bridge to bring the tray back.
+Startup diagnostics on Unix are in `manager.log` in the per-user data directory.
 
-The manager is written in Rust with `windows-reactor` and renders native WinUI 3
-controls. The **Windows installer bundles the x64 Windows App Runtime**.
-Setup copies its DLLs, resources and licenses into the Guac Bridge directory;
-it needs no separate runtime download or system-wide runtime registration.
-Updates replace these files together with Guac Bridge, and uninstall removes them.
-A missing or damaged bundled runtime requires repairing or reinstalling Guac Bridge.
+## Start a bridge
 
-The **uv and portable packages** use the shared **Microsoft Windows App Runtime
-2.4 or newer, x64**, installed from
-[Microsoft's downloads page](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads).
-If it is missing, opening the manager displays Reactor's prerequisite message.
-The command-line bridges and small native tray host continue to work.
-Manager startup errors are saved to `manager.log` in the per-user data directory.
-The UI is native Rust/WinUI; it does not require .NET or a browser runtime.
+Choose **New bridge**, then **TCP**, **SSH** or **RDP**. TCP supports both
+directions. The listener stays on the left of the arrow and the destination
+on the right. Select Guacamole or FortiGate, enter the gateway details and
+check the server OS. For FortiGate, supply the server SSH details as well.
+See [Connections](connections.md) for authentication and port defaults.
 
-The tray host and the WinUI manager are separate processes. Closing the manager
-window keeps the tray and bridges running. Clicking the tray reopens the manager;
-only one manager runs at a time. Exit tray and update preparation close the manager
-as well, waiting for both executables to exit before replacement.
+**Start bridge** launches a managed background bridge. Enter a password or
+leave the field blank to use a saved password. **Copy command** copies the
+corresponding CLI invocation with passwords omitted. The CLI can prompt for
+the passwords when you run it.
 
-The responsive manager has a bridge sidebar, TCP/SSH/LLM/RDP service tags, gateway type tags and activity labels,
-live rate and cumulative usage cards, connection activity and explicit stop
-confirmations. It follows the Windows light/dark theme, with subtle frog-green selection and card accents.
+## Monitor and stop
 
-The sidebar shows TCP/SSH/LLM/RDP service tags and gateway type tags, the gateway URL, username and local URL. Gateway details use `Gateway Type: …`.
-Select a bridge to see the route **local URL → Guacamole jump host → remote server service**,
-with the server loopback endpoint labelled explicitly. URL credentials and authentication
-queries are omitted. The same route and user are available from `guac-bridge list` on Windows and Linux.
-Select a bridge to see:
+Filter the list by connection details and select a bridge to see its route,
+uptime, connections, recent traffic and totals. The window follows the
+system theme. The manager refreshes about every two seconds. Counts reflect
+payload bytes at the client, excluding deployment, framing and retries.
+Totals last until the bridge process exits. **Open log** is available for
+managed bridges and for foreground bridges with a debug log. **Licenses**
+opens the [project and third-party notices](licensing.md).
 
-- Idle/transferring state, uptime, active and total local TCP connections.
-- Sampled upload and download rates, refreshed approximately every two seconds.
-- Total uploaded and downloaded payload since that bridge started, and time since
-  its last payload transfer. Totals remain available when connections close.
-
-Upload means bytes read from local clients. Download means bytes successfully
-written to local clients. Counters exclude helper deployment, framing, ACKs and
-retransmissions. They reset when the bridge process restarts; restarting the tray
-preserves the running bridge's totals. These are aggregate counters, not payload
-logs or records of earlier bridge runs.
-
-**Stop selected** and **Stop all** ask for confirmation because they disconnect
-active SSH and Remote Desktop sessions and HTTP requests. **Open log** opens the managed bridge's
-output log, or the configured debug log for a foreground bridge. A foreground
-bridge without a debug log has no log to open.
-
-Closing the manager exits its UI process while preserving the tray. **Exit tray (keep bridges running)** removes
-the tray icon and exits the manager. A subsequent bridge start launches the tray
-again, or use `guac-bridge tray` to reopen it.
+**Stop bridge** and **Stop All** ask for confirmation before disconnecting
+active sessions. **Stop All** includes running bridges hidden by the filter
+and both TCP directions. The manager skips unresponsive registrations and
+keeps the original set of targets while the dialog is open. A replacement
+bridge on a reused port has its own token. Cancel with Escape to leave the
+bridges running.
 
 ## Updating
 
@@ -95,15 +80,15 @@ use the same authenticated bridge controls. Stopping bridges leaves the tray
 available; `prepare-update` also exits the tray and manager.
 
 Each bridge registers in the existing per-user application data directory, using
-`tcp-PORT.json`, `ssh-PORT.json`, `llm-PORT.json` or `rdp-PORT.json` for the default
+`tcp-PORT.json`, `ssh-PORT.json` or `rdp-PORT.json` for the default
 127.0.0.1 listener. Other listening addresses add an address suffix (IPv6 colons
 are replaced with underscores for Windows filenames). A registration contains a random instance ID,
-PID, executable, version, sanitized jump-host URL, Guacamole username, target, and an authenticated loopback control endpoint.
+PID, executable, version, sanitized gateway URL, username, target and an authenticated loopback control endpoint.
 The authentication token stays out of the UI and status responses. Treat the
 registration directory as private, as with the existing background controls.
 
 The manager holds a per-user file lock. A second manual launch raises the existing
-window; automatic launches reuse the existing tray host. Explorer restarts are
+window; automatic launches reuse the existing tray host. On Windows, Explorer restarts are
 handled by recreating the notification icon.
 
 A worker polls the control sockets, keeping socket waits off the UI thread.
@@ -111,5 +96,3 @@ A worker polls the control sockets, keeping socket waits off the UI thread.
 Unresponsive registrations are shown explicitly, retained,
 and never used for PID-based termination. Normal bridge shutdown removes only its
 own registration, verified using its token.
-
-The WinUI manager requires Windows 11 or Windows Server 2025 or newer because Reactor uses the OS package dependency APIs. Command-line bridges and the native tray host remain available on earlier Windows versions.

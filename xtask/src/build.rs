@@ -84,7 +84,7 @@ pub(crate) fn prepare(project: &Project, options: &BuildOptions) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn client(project: &Project, options: &BuildOptions, bundled: bool) -> Result<PathBuf> {
+pub(crate) fn client(project: &Project, options: &BuildOptions, desktop: bool) -> Result<PathBuf> {
     prepare(project, options)?;
     let mut args = vec![
         "build",
@@ -95,13 +95,12 @@ pub(crate) fn client(project: &Project, options: &BuildOptions, bundled: bool) -
         "--bin",
         "guac-bridge",
     ];
-    if bundled {
-        args.extend(["--features", "bundled-ui"]);
-    } else {
-        args.push("--examples");
+    args.push("--examples");
+    if desktop {
+        args.extend(["--features", "desktop", "--bin", "guac-bridge-ui"]);
     }
     let binary = project.artifact(&args, "guac-bridge")?;
-    if cfg!(windows) && !bundled {
+    if cfg!(windows) {
         fs::copy(
             project.assets().join(WINDOWS_HELPER),
             binary.parent().unwrap().join("guac-bridge-agent.exe"),

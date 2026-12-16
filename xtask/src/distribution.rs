@@ -1,4 +1,4 @@
-//! Portable archives contain exactly one CLI, the README and applicable license notices.
+//! Portable archives ship the native CLI, its manager and redistribution notices.
 //! Wheel extraction preserves the manylinux binary instead of rebuilding on the host.
 use crate::project::Project;
 use anyhow::{Context, Result, bail, ensure};
@@ -56,48 +56,93 @@ pub(crate) fn portable(
     let wheel_name = wheel.map(|p| p.to_string_lossy());
     let suffix = archive_suffix(wheel_name.as_deref())?;
     let windows = suffix.ends_with(".zip");
-    let executable = if windows {
-        "guac-bridge.exe"
+    let executables = if windows {
+        ["guac-bridge.exe", "guac-bridge-ui.exe"]
     } else {
-        "guac-bridge"
+        ["guac-bridge", "guac-bridge-ui"]
     };
-    let bytes = match wheel {
-        Some(path) => {
+    let mut files = Vec::new();
+    let mut bundled_libs = false;
+    if let Some(path) = wheel {
+        ensure!(
+            path.file_name()
+                .context("Missing wheel filename")?
+                .to_string_lossy()
+                .starts_with(&format!(
+                    "guac_bridge-{}-",
+                    wheel_version(&project.version)?
+                )),
+            "Wheel version must match Cargo workspace version"
+        );
+        let mut archive = ZipArchive::new(File::open(path)?)?;
+        // When auditwheel grafts Linux libraries, Maturin puts Python launchers
+        // in .data/scripts and moves both real executables into platlib. Keep
+        // their relative paths so that $ORIGIN/../guac_bridge.libs still works.
+        bundled_libs = archive
+            .index_for_name(&format!("guac_bridge.scripts/{}", executables[0]))
+            .is_some();
+        if bundled_libs {
             ensure!(
-                path.file_name()
-                    .context("Missing wheel filename")?
-                    .to_string_lossy()
-                    .starts_with(&format!(
-                        "guac_bridge-{}-",
-                        wheel_version(&project.version)?
-                    )),
-                "Wheel version must match Cargo workspace version"
+                suffix.starts_with("linux-"),
+                "Unexpected bundled desktop runtime"
             );
-            let mut archive = ZipArchive::new(File::open(path)?)?;
-            wheel_binary(&mut archive, windows)?
+            for index in 0..archive.len() {
+                let mut entry = archive.by_index(index)?;
+                let name = entry.name()?;
+                if let Some(lib) = name.strip_prefix("guac_bridge.libs/") {
+                    ensure!(
+                        !lib.contains(['/', '\\']) && lib.contains(".so."),
+                        "Unexpected library path: {name}"
+                    );
+                    let name = name.to_string();
+                    let mut bytes = vec![];
+                    entry.read_to_end(&mut bytes)?;
+                    files.push((name, bytes, 0o644));
+                }
+            }
+            ensure!(
+                !files.is_empty(),
+                "Missing shared libraries from repaired wheel"
+            );
         }
-        None => fs::read(binary.context("Missing native binary")?)?,
-    };
-    let files = [
-        (executable, bytes),
-        ("README.md", fs::read(project.root.join("README.md"))?),
-        ("LICENSE", fs::read(project.root.join("LICENSE"))?),
-        (
-            "THIRD-PARTY-NOTICES.txt",
-            fs::read(project.assets().join("THIRD-PARTY-NOTICES.txt"))?,
-        ),
-    ];
+        for name in executables {
+            let bytes = wheel_binary(&mut archive, name, bundled_libs)?;
+            let target = if bundled_libs {
+                format!("bin/{name}")
+            } else {
+                name.to_string()
+            };
+            files.push((target, bytes, 0o755));
+        }
+    } else {
+        let binary = binary.context("Missing native binary")?;
+        for name in executables {
+            let path = binary.with_file_name(name);
+            files.push((
+                name.to_owned(),
+                fs::read(&path).with_context(|| format!("Reading {}", path.display()))?,
+                0o755,
+            ));
+        }
+    }
+    for (name, dir) in [
+        ("README.md", &project.root),
+        ("LICENSE", &project.root),
+        ("THIRD-PARTY-NOTICES.txt", &project.assets()),
+    ] {
+        files.push((name.into(), fs::read(dir.join(name))?, 0o644));
+    }
     let output = project
         .dist()?
         .join(format!("guac-bridge-{}-{suffix}", project.version));
     if windows {
         let mut archive = ZipWriter::new(File::create(&output)?);
-        for (name, bytes) in files {
+        for (name, bytes, mode) in files {
             archive.start_file(
                 name,
                 SimpleFileOptions::default()
                     .compression_method(zip::CompressionMethod::Deflated)
-                    .unix_permissions(if name == executable { 0o755 } else { 0o644 }),
+                    .unix_permissions(mode),
             )?;
             archive.write_all(&bytes)?;
         }
@@ -107,12 +152,21 @@ pub(crate) fn portable(
             File::create(&output)?,
             Compression::default(),
         ));
-        for (name, bytes) in files {
+        for (name, bytes, mode) in files {
             let mut header = tar::Header::new_gnu();
             header.set_size(bytes.len() as u64);
-            header.set_mode(if name == executable { 0o755 } else { 0o644 });
+            header.set_mode(mode);
             header.set_cksum();
             archive.append_data(&mut header, name, bytes.as_slice())?;
+        }
+        if bundled_libs {
+            for name in executables {
+                let mut link = tar::Header::new_gnu();
+                link.set_entry_type(tar::EntryType::Symlink);
+                link.set_size(0);
+                link.set_mode(0o777);
+                archive.append_link(&mut link, name, format!("bin/{name}"))?;
+            }
         }
         archive.into_inner()?.finish()?;
     }
@@ -122,13 +176,11 @@ pub(crate) fn portable(
 
 fn wheel_binary<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
-    windows: bool,
+    executable: &str,
+    bundled_libs: bool,
 ) -> Result<Vec<u8>> {
-    let executable = if windows {
-        "guac-bridge.exe"
-    } else {
-        "guac-bridge"
-    };
+    let windows = executable.ends_with(".exe");
+    let platlib = format!("guac_bridge.scripts/{executable}");
     let suffix = format!("/scripts/{executable}");
     let mut matches = Vec::new();
     for index in 0..archive.len() {
@@ -140,9 +192,9 @@ fn wheel_binary<R: Read + std::io::Seek>(
                 || ![".dll", ".msix", ".msixbundle"]
                     .iter()
                     .any(|extension| lowercase.ends_with(extension)),
-            "Portable wheels must use the shared UI runtime"
+            "Unexpected Windows runtime in native wheel"
         );
-        if name.ends_with(&suffix) {
+        if (bundled_libs && name == platlib) || (!bundled_libs && name.ends_with(&suffix)) {
             matches.push(index);
         }
     }
@@ -209,11 +261,21 @@ mod tests {
         assert_eq!(
             wheel_binary(
                 &mut wheel(&[("pkg.data/scripts/guac-bridge", binary)]),
+                "guac-bridge",
                 false
             )
             .unwrap(),
             binary
         );
+        let mut repaired = wheel(&[
+            ("pkg.data/scripts/guac-bridge-ui", b"#!python"),
+            ("guac_bridge.scripts/guac-bridge-ui", binary),
+        ]);
+        assert_eq!(
+            wheel_binary(&mut repaired, "guac-bridge-ui", true).unwrap(),
+            binary
+        );
+        assert!(wheel_binary(&mut repaired, "guac-bridge", true).is_err());
         for files in [
             vec![("other/file", binary.as_slice())],
             vec![
@@ -221,7 +283,7 @@ mod tests {
                 ("b/scripts/guac-bridge", binary.as_slice()),
             ],
         ] {
-            assert!(wheel_binary(&mut wheel(&files), false).is_err());
+            assert!(wheel_binary(&mut wheel(&files), "guac-bridge", false).is_err());
         }
         assert!(
             wheel_binary(
@@ -229,7 +291,8 @@ mod tests {
                     ("pkg.data/scripts/guac-bridge.exe", binary),
                     ("pkg/runtime.DLL", b"runtime")
                 ]),
-                true
+                "guac-bridge.exe",
+                false
             )
             .is_err()
         );
