@@ -16,26 +16,15 @@ permissions:
   contents: read
 
 jobs:
-  plan:
-    name: Select release targets
+  licenses:
+    name: Check dependency licenses
     runs-on: ubuntu-latest
-    outputs:
-      beta: ${{ steps.version.outputs.beta }}
     steps:
       - uses: actions/checkout@v7
         with: {persist-credentials: false}
       - uses: dtolnay/rust-toolchain@stable
       - run: python scripts/licenses.py --check
-      - id: version
-        shell: bash
-        run: |
-          python - <<'PYTHON'
-          import os, tomllib
-          with open('Cargo.toml', 'rb') as manifest:
-              version = tomllib.load(manifest)['workspace']['package']['version']
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              print('beta=' + str('-' in version).lower(), file=output)
-          PYTHON
+
   agent:
     name: Static Linux x86-64 helper
     runs-on: ubuntu-latest
@@ -78,13 +67,13 @@ jobs:
 
   test-linux:
     name: Native Linux integration
-    needs: [plan, agent, windows-agent]
+    needs: [licenses, agent, windows-agent]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with: {persist-credentials: false}
       - uses: dtolnay/rust-toolchain@stable
-        with: {components: rustfmt, clippy}
+        with: {components: "rustfmt, clippy"}
       - uses: actions/download-artifact@v8
         with: {name: linux-agent, path: crates/guac-bridge/assets}
       - uses: actions/download-artifact@v8
@@ -122,13 +111,13 @@ jobs:
 
   windows:
     name: Windows x86-64 executable, installer and uv package
-    needs: [plan, agent, windows-agent]
+    needs: [licenses, agent, windows-agent]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
         with: {persist-credentials: false}
       - uses: dtolnay/rust-toolchain@stable
-        with: {components: rustfmt, clippy}
+        with: {components: "rustfmt, clippy"}
       - uses: Swatinem/rust-cache@v2
       - uses: actions/download-artifact@v8
         with: {name: linux-agent, path: crates/guac-bridge/assets}
@@ -145,7 +134,7 @@ jobs:
       - run: python -m unittest discover -s tests/windows -p 'test_*.py' -v
       - uses: actions/upload-artifact@v7
         if: always()
-        with: {name: "manager-preview-${{ runner.os }}-${{ matrix.os || 'publish' }}", path: manager-preview.png, if-no-files-found: ignore}
+        with: {name: "manager-preview-${{ runner.os }}-publish", path: manager-preview.png, if-no-files-found: ignore}
       - name: Test Windows server from cmd shell
         env: {GUAC_TEST_SHELL: cmd.exe}
         run: python -m unittest discover -s tests/windows -p test_bootstrap.py -v
@@ -197,7 +186,7 @@ jobs:
 
   linux-distribution:
     name: Linux x86-64 portable and Python packages
-    needs: [plan, agent, windows-agent]
+    needs: [licenses, agent, windows-agent]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -261,7 +250,7 @@ jobs:
 
   macos:
     name: macOS Apple Silicon client and Python package
-    needs: [plan, agent, windows-agent]
+    needs: [licenses, agent, windows-agent]
     runs-on: macos-15
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -269,7 +258,7 @@ jobs:
       - uses: actions/checkout@v7
         with: {persist-credentials: false}
       - uses: dtolnay/rust-toolchain@stable
-        with: {components: rustfmt, clippy}
+        with: {components: "rustfmt, clippy"}
       - uses: Swatinem/rust-cache@v2
         with: {key: macos-aarch64}
       - uses: actions/download-artifact@v8
@@ -305,10 +294,46 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: {name: macos-aarch64-distributions, path: dist/, if-no-files-found: error}
 
+  prepare-release:
+    name: Verify release artifacts and prepare checksums
+    needs: [test-linux, windows, cargo-windows, linux-distribution, macos, bundled-installer]
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && (
+        startsWith(github.ref, 'refs/tags/v') ||
+        (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release v'))
+      ))
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v8
+        with: {pattern: "*-distributions", path: dist, merge-multiple: true}
+      - name: Check the complete release on both dry runs and release pushes
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            export RELEASE_TAG="$GITHUB_REF_NAME"
+          fi
+          cargo xtask release-notes --complete
+          (cd dist && sha256sum --check SHA256SUMS)
+      - id: version
+        if: github.event_name == 'push'
+        run: echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-metadata
+          path: |
+            release-notes.md
+            dist/SHA256SUMS
+          if-no-files-found: error
+
   publish:
     name: Publish to PyPI
-    if: needs.plan.outputs.beta != 'true' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release v')))
-    needs: [plan, test-linux, windows, cargo-windows, linux-distribution, macos, bundled-installer]
+    needs: prepare-release
+    if: needs.prepare-release.outputs.tag != ''
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -316,64 +341,37 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/checkout@v7
-        with: {persist-credentials: false}
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Verify tag and manifest versions
-        env: {RELEASE_TAG: "${{ github.ref_name }}"}
-        run: cargo xtask verify-release --tag "$RELEASE_TAG"
       - uses: actions/download-artifact@v8
         with: {pattern: "*-distributions", path: artifacts, merge-multiple: true}
-      - name: Collect Python distributions
+      - uses: actions/download-artifact@v8
+        with: {name: release-metadata, path: metadata}
+      - name: Collect verified Python distributions
         run: |
+          (cd artifacts && sha256sum --check ../metadata/dist/SHA256SUMS)
           mkdir -p dist
-          cp artifacts/*.whl dist/
-          cp artifacts/guac_bridge-*.tar.gz dist/
+          cp artifacts/*.whl artifacts/guac_bridge-*.tar.gz dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   release:
     name: GitHub release
-    if: needs.plan.outputs.beta != 'true' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release v')))
-    needs: [plan, test-linux, windows, cargo-windows, linux-distribution, macos, bundled-installer]
+    needs: prepare-release
+    if: needs.prepare-release.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions: {contents: write}
     steps:
-      - uses: actions/checkout@v7
-        with: {persist-credentials: false}
-      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/download-artifact@v8
         with: {pattern: "*-distributions", path: dist, merge-multiple: true}
-      - name: Build checksums and release notes
-        env: {RELEASE_TAG: "${{ github.ref_name }}"}
-        run: cargo xtask release-notes
+      - uses: actions/download-artifact@v8
+        with: {name: release-metadata}
       - name: Publish release artifacts
-        env: {GH_TOKEN: "${{ github.token }}"}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
+          (cd dist && sha256sum --check SHA256SUMS)
           release_args=()
           if [[ "$RELEASE_TAG" == *-* ]]; then
             release_args+=(--prerelease --latest=false)
           fi
           gh release create "$RELEASE_TAG" dist/* --target "$GITHUB_SHA" --title "$RELEASE_TAG" --notes-file release-notes.md "${release_args[@]}"
-
-  beta-release:
-    name: Windows installer beta release
-    needs: [plan, test-linux, windows, cargo-windows, linux-distribution, macos, bundled-installer]
-    if: needs.plan.outputs.beta == 'true' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release v')))
-    runs-on: ubuntu-latest
-    permissions: {contents: write}
-    steps:
-      - uses: actions/checkout@v7
-        with: {persist-credentials: false}
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/download-artifact@v8
-        with: {name: windows-installer-distributions, path: installer-artifacts}
-      - name: Collect only the Windows installer
-        run: |
-          mkdir -p dist
-          cp installer-artifacts/*-setup.exe dist/
-      - name: Build installer checksum and release notes
-        env: {RELEASE_TAG: "${{ github.ref_name }}"}
-        run: cargo xtask release-notes
-      - name: Publish Windows installer prerelease
-        env: {GH_TOKEN: "${{ github.token }}"}
-        run: gh release create "$RELEASE_TAG" dist/*-setup.exe dist/SHA256SUMS --target "$GITHUB_SHA" --title "$RELEASE_TAG" --notes-file release-notes.md --prerelease --latest=false

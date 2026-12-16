@@ -1,8 +1,8 @@
 //! Release preparation is local and inspectable. CI alone holds publication credentials.
-use crate::project::Project;
+use crate::{distribution::wheel_version, project::Project};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Read};
+use std::{collections::BTreeSet, fs, io::Read};
 
 pub(crate) fn verify(project: &Project, tag: Option<&str>) -> Result<()> {
     let python: toml::Value =
@@ -26,7 +26,29 @@ pub(crate) fn verify(project: &Project, tag: Option<&str>) -> Result<()> {
     println!("Release version: {}", project.version);
     Ok(())
 }
-pub(crate) fn notes(project: &Project) -> Result<()> {
+
+// Both publishers consume this exact set. Cargo and Python spell beta versions differently.
+fn check_artifacts(version: &str, files: &[String]) -> Result<()> {
+    let python = wheel_version(version)?;
+    let mut missing = BTreeSet::from([
+        format!("guac-bridge-{version}-linux-x86_64.tar.gz"),
+        format!("guac-bridge-{version}-macos-aarch64.tar.gz"),
+        format!("guac-bridge-{version}-windows-x86_64.zip"),
+        format!("guac-bridge-{version}-windows-x86_64-setup.exe"),
+        format!("guac_bridge-{python}-py3-none-manylinux_2_28_x86_64.whl"),
+        format!("guac_bridge-{python}-py3-none-macosx_11_0_arm64.whl"),
+        format!("guac_bridge-{python}-py3-none-win_amd64.whl"),
+        format!("guac_bridge-{python}.tar.gz"),
+        "installer-size.json".to_owned(),
+    ]);
+    for file in files {
+        ensure!(missing.remove(file), "Unexpected release artifact: {file}");
+    }
+    ensure!(missing.is_empty(), "Missing release artifacts: {missing:?}");
+    Ok(())
+}
+
+pub(crate) fn notes(project: &Project, complete: bool) -> Result<()> {
     verify(project, std::env::var("RELEASE_TAG").ok().as_deref())?;
     let changelog = fs::read_to_string(project.root.join("CHANGELOG.md"))?;
     let heading = format!("## {}\n", project.version);
@@ -38,18 +60,19 @@ pub(crate) fn notes(project: &Project) -> Result<()> {
         .next()
         .unwrap()
         .trim();
-    fs::write(
-        project.root.join("release-notes.md"),
-        format!("{section}\n"),
-    )?;
     let mut files: Vec<_> = fs::read_dir(project.dist()?)?.collect::<std::io::Result<_>>()?;
     files.sort_by_key(|entry| entry.file_name());
     let mut checksums = String::new();
+    let mut names = Vec::new();
     for entry in files {
         if entry.file_name() == "SHA256SUMS" || !entry.file_type()?.is_file() {
             continue;
         }
         let mut file = fs::File::open(entry.path())?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if complete {
+            ensure!(file.metadata()?.len() > 0, "Empty release artifact: {name}");
+        }
         let mut hash = Sha256::new();
         let mut buffer = [0; 65536];
         loop {
@@ -59,13 +82,17 @@ pub(crate) fn notes(project: &Project) -> Result<()> {
             }
             hash.update(&buffer[..read]);
         }
-        checksums.push_str(&format!(
-            "{:x}  {}\n",
-            hash.finalize(),
-            entry.file_name().to_string_lossy()
-        ));
+        checksums.push_str(&format!("{:x}  {name}\n", hash.finalize()));
+        names.push(name);
     }
     ensure!(!checksums.is_empty(), "No release artifacts in dist/");
+    if complete {
+        check_artifacts(&project.version, &names)?;
+    }
+    fs::write(
+        project.root.join("release-notes.md"),
+        format!("{section}\n"),
+    )?;
     fs::write(project.dist()?.join("SHA256SUMS"), checksums)?;
     if let Some(path) = std::env::var_os("GITHUB_ENV") {
         use std::io::Write;
@@ -76,4 +103,31 @@ pub(crate) fn notes(project: &Project) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_and_beta_require_the_same_platforms_and_packages() {
+        for (version, python) in [("5.2.0", "5.2.0"), ("6.0.0-beta.1", "6.0.0b1")] {
+            let mut files = vec![
+                format!("guac-bridge-{version}-windows-x86_64-setup.exe"),
+                format!("guac-bridge-{version}-windows-x86_64.zip"),
+                format!("guac-bridge-{version}-macos-aarch64.tar.gz"),
+                format!("guac-bridge-{version}-linux-x86_64.tar.gz"),
+                "installer-size.json".to_owned(),
+                format!("guac_bridge-{python}.tar.gz"),
+                format!("guac_bridge-{python}-py3-none-win_amd64.whl"),
+                format!("guac_bridge-{python}-py3-none-manylinux_2_28_x86_64.whl"),
+                format!("guac_bridge-{python}-py3-none-macosx_11_0_arm64.whl"),
+            ];
+            check_artifacts(version, &files).unwrap();
+            files.pop();
+            assert!(check_artifacts(version, &files).is_err());
+            files.push("guac_bridge-0.1.0-py3-none-macosx_11_0_arm64.whl".into());
+            assert!(check_artifacts(version, &files).is_err());
+        }
+    }
 }

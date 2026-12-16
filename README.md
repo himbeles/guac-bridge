@@ -5,16 +5,21 @@ applications, including SSH, web clients and Remote Desktop.
 
 ## Version 6 beta
 
-Build the CLI and desktop manager with `cargo xtask desktop`, then run
-`target/release/guac-bridge ui`. See [Building](docs/building.md) for native
-dependencies and instructions for making a local wheel. The commands below
-install the latest published release.
+Download the [Windows installer or a native archive for Windows, macOS or Linux](https://github.com/himbeles/guac-bridge/releases/tag/v6.0.0-beta.1),
+or install the [beta from PyPI](https://pypi.org/project/guac-bridge/6.0.0b1/).
+If you're replacing an existing installation, run `guac-bridge prepare-update`
+first. This stops active bridges.
+
+```shell
+uv tool install "guac-bridge==6.0.0b1"
+guac-bridge ui
+```
 
 ## Install
 
 - **Windows x86-64:** run the installer from [Releases](https://github.com/himbeles/guac-bridge/releases).
 - **macOS (Apple Silicon) / Linux x86-64:** extract the full native archive and put its directory on your `PATH`.
-- **Python/uv:** install the same native CLI with:
+- **Python/uv:** install the latest stable version with:
 
 ```shell
 uv tool install guac-bridge

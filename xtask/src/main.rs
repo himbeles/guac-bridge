@@ -60,7 +60,11 @@ enum Task {
         tag: Option<String>,
     },
     /// Write checksums and changelog notes for existing dist/ artifacts; never publish.
-    ReleaseNotes,
+    ReleaseNotes {
+        /// Require all three native platforms, the installer and the Python packages.
+        #[arg(long)]
+        complete: bool,
+    },
 }
 
 #[derive(Args, Default)]
@@ -158,7 +162,7 @@ fn main() -> Result<()> {
             }
         }
         Task::VerifyRelease { tag } => release::verify(&project, tag.as_deref())?,
-        Task::ReleaseNotes => release::notes(&project)?,
+        Task::ReleaseNotes { complete } => release::notes(&project, complete)?,
     }
     Ok(())
 }

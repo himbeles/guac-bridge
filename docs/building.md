@@ -60,6 +60,7 @@ cargo xtask python --sdist                   # Python source distribution
 cargo xtask portable --wheel dist/FILE.whl    # extract native programs and libraries
 cargo xtask verify-release --tag vVERSION
 cargo xtask release-notes                    # checksums and notes; never publish
+cargo xtask release-notes --complete         # require the full distribution set
 ```
 
 The installer stages both executables and licenses and writes
@@ -87,13 +88,19 @@ For native installation from this checkout:
 cargo install --locked --path crates/guac-bridge --features desktop --bin guac-bridge --bin guac-bridge-ui
 ```
 
-GitHub Actions uses these same tasks. Publishing remains a CI action triggered by
-a matching release tag or a main commit beginning with `Release v`.
+GitHub Actions builds and checks each platform on its own native runner. The
+macOS Apple Silicon client targets macOS 11 or newer. Every client embeds the
+same Linux and Windows helpers.
 
-Stable releases include a macOS Apple Silicon (`macos-aarch64`) archive and Python
-wheel. The client embeds the same Linux and Windows helpers. CI builds and checks
-the client on a native Apple Silicon runner;
-macOS 11 or newer is the deployment target. Beta CI builds and tests the packages, then publishes only the Windows installer.
+Push a matching release tag or a main commit beginning with `Release v` to
+publish. Running the workflow manually checks the full set of artifacts and
+generates checksums without publishing anything.
+
+Beta and stable releases both include the Windows installer, its size report,
+three portable archives, three Python wheels, a Python source distribution and
+`SHA256SUMS` on GitHub. PyPI receives the same three wheels and source distribution.
+For a version such as `6.0.0-beta.1`, GitHub marks the release as a prerelease
+and PyPI uses `6.0.0b1`. Install that version with `uv tool install "guac-bridge==6.0.0b1"`.
 
 The [website](../site/README.md) is hand-edited HTML/CSS. Its Pages action refreshes
 direct download links from the latest stable GitHub release.

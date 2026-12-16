@@ -2,13 +2,15 @@
 
 ## 6.0.0-beta.1
 
-This GitHub prerelease includes the Windows x86-64 installer and `SHA256SUMS`. Run `guac-bridge prepare-update` before replacing a portable or Python installation. Updating disconnects active bridges.
+Download the Windows x86-64 installer or a portable archive for Windows x86-64, Linux x86-64 or macOS Apple Silicon. To install the [PyPI beta](https://pypi.org/project/guac-bridge/6.0.0b1/), run `uv tool install "guac-bridge==6.0.0b1"`.
+
+Run `guac-bridge prepare-update` before replacing a portable or Python installation. Updating disconnects active bridges.
 
 - Open the new GPUI bridge manager with `guac-bridge ui` on Windows, macOS and Linux. CLI bridge starts and reuse bring up the tray without opening the window.
 - Add a searchable bridge list, live traffic history, New bridge, and a **Stop All** confirmation covering running bridges even when the list is filtered.
 - **Copy command** omits passwords. The reminder appears beside the button.
 - Offer TCP (forward or reverse), SSH and RDP. Replace the removed `guac-bridge llm CONNECTION_URL` preset with `guac-bridge tcp CONNECTION_URL --port 8000`. The wire protocol remains compatible with version 5.
-- Bundle the CLI and manager together and remove the Windows App Runtime requirement. The beta workflow tests portable archives and Python wheels and leaves PyPI on the stable version.
+- Bundle the CLI and manager together and remove the Windows App Runtime requirement. Beta releases now include the same native packages, Python wheels, source distribution and checksums as stable releases.
 
 ## 5.2.0
 

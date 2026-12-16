@@ -11,7 +11,7 @@ use std::{
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 // Maturin normalizes Cargo prereleases to PEP 440 in distribution filenames.
-fn wheel_version(version: &str) -> Result<String> {
+pub(crate) fn wheel_version(version: &str) -> Result<String> {
     let Some((base, prerelease)) = version.split_once('-') else {
         return Ok(version.into());
     };
