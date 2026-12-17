@@ -47,3 +47,29 @@ python -m unittest discover -s tests/windows -v
 ```
 
 Build the client, helper and console fixture examples first, with both helper assets present; see the Windows server workflow.
+
+## Test against a local Apache Guacamole server
+
+The [standalone script](../scripts/guacamole-lab.sh) uses Bash, `jq`, `curl` and
+OpenSSL. On an Apple silicon Mac with macOS 26 or later, install
+[Apple Container](https://github.com/apple/container/releases/latest) and make sure
+Rosetta is available for the x86-64 Linux SSH server. From the repository root, run
+
+```sh
+container system start
+bash scripts/guacamole-lab.sh
+```
+
+On Linux with Docker, run only the second command.
+The script starts Apache Guacamole 1.6.0, `guacd` and OpenSSH on a private network
+and publishes the web app at `http://127.0.0.1:18080/guacamole/`.
+
+1. Leave the script running. Copy the full URL including `#/client/…` and
+   the temporary password it prints.
+2. In **New bridge**, choose **Guacamole** and **SSH**. Use the URL, username
+   `lab` and temporary password. Set both local and server ports to `2222`.
+   You can also run the printed `guac-bridge ssh` command in another terminal.
+3. Run the printed `ssh` command with the same temporary password. A successful
+   connection prints `x86_64`. The command uses a temporary host key file.
+4. Stop the test bridge and press Return in the script's terminal to remove
+   the containers, network and temporary file. The images stay cached.

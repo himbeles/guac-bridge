@@ -20,6 +20,10 @@ Run `guac-bridge ui` to open the desktop manager or use the CLI directly.
 Guac Bridge deploys the remote helper automatically. See [Connections](docs/connections.md)
 for server requirements.
 
+To try Guac Bridge without an existing gateway, start a
+[local Guacamole test server](docs/testing.md#test-against-a-local-apache-guacamole-server)
+with Apple Container on macOS or Docker on Linux.
+
 ## Usage
 
 ```shell
