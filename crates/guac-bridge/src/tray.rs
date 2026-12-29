@@ -78,6 +78,8 @@ mod windows {
     const OPEN: usize = 104;
     const EXIT: usize = 105;
     const STOP_ALL: usize = 102;
+    static HOST_CLASS: std::sync::LazyLock<Vec<u16>> =
+        std::sync::LazyLock::new(|| wide(&crate::desktop::window_name("GuacBridgeManager")));
     struct Host {
         manager: Option<crate::child_process::Child>,
         stop_dialog: Option<std::thread::JoinHandle<()>>,
@@ -114,7 +116,7 @@ mod windows {
                 let mut title = [0u16; 128];
                 let count = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
                 if String::from_utf16_lossy(&title[..count.max(0) as usize])
-                    == crate::desktop::TITLE
+                    == crate::desktop::title()
                 {
                     search.hwnd = hwnd;
                     return 0;
@@ -331,7 +333,7 @@ mod windows {
         let mut process: Option<OwnedHandle> = None;
         loop {
             unsafe {
-                let hwnd = FindWindowW(w!("GuacBridgeManager"), std::ptr::null());
+                let hwnd = FindWindowW(HOST_CLASS.as_ptr(), std::ptr::null());
                 if !hwnd.is_null() {
                     if process.is_none() {
                         let mut pid = 0;
@@ -372,7 +374,7 @@ mod windows {
             }
             if !background {
                 unsafe {
-                    let hwnd = FindWindowW(w!("GuacBridgeManager"), std::ptr::null());
+                    let hwnd = FindWindowW(HOST_CLASS.as_ptr(), std::ptr::null());
                     if !hwnd.is_null() {
                         PostMessageW(hwnd, SHOW, 0, 0);
                     }
@@ -392,7 +394,7 @@ mod windows {
             let mut class: WNDCLASSW = std::mem::zeroed();
             class.lpfnWndProc = Some(window);
             class.hInstance = instance;
-            class.lpszClassName = w!("GuacBridgeManager");
+            class.lpszClassName = HOST_CLASS.as_ptr();
             class.hIcon = LoadIconW(instance, 1usize as PCWSTR);
             ensure!(RegisterClassW(&class) != 0, "Cannot register tray host");
             let hwnd = CreateWindowExW(

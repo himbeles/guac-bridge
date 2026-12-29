@@ -19,8 +19,9 @@ pub(super) struct Destination {
     kind: String,
     source: String,
 }
+pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub(super) struct Session {
-    pub socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    pub socket: Socket,
     pub http: reqwest::Client,
     pub token: String,
     pub username: String,

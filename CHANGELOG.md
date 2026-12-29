@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Managed bridges now check `--max-connections` and `--connect-timeout` before reuse. You can still inspect and stop bridges started by older clients. Restart them once to use the new checks.
+- A successful `guac-bridge stop` releases the local listening port even when the gateway delays shutdown. Targeted stops skip unrelated control sockets.
+
 ## 6.0.0
 
 Guac Bridge 6 brings the CLI and a new GPUI bridge manager to Windows x86-64, macOS on Apple Silicon and Linux x86-64. Open the manager with `guac-bridge ui`.

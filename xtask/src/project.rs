@@ -9,7 +9,6 @@ use std::{
 
 pub(crate) struct Project {
     pub root: PathBuf,
-    pub target: PathBuf,
     pub version: String,
 }
 
@@ -24,25 +23,7 @@ impl Project {
             .as_str()
             .context("Missing workspace version")?
             .to_owned();
-        let output = Command::new(cargo())
-            .current_dir(&root)
-            .args(["metadata", "--locked", "--no-deps", "--format-version=1"])
-            .output()?;
-        ensure!(
-            output.status.success(),
-            "cargo metadata failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-        let target = metadata["target_directory"]
-            .as_str()
-            .context("Missing Cargo target directory")?
-            .into();
-        Ok(Self {
-            root,
-            target,
-            version,
-        })
+        Ok(Self { root, version })
     }
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);

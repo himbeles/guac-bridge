@@ -94,7 +94,7 @@ fn show(logo: Arc<RenderImage>, confirm_all: bool, cx: &mut App) {
             ..Default::default()
         },
         move |window, cx| {
-            window.set_window_title(desktop::TITLE);
+            window.set_window_title(&desktop::title());
             cx.new(|cx| Manager::new(logo, confirm_all, window, cx))
         },
     );

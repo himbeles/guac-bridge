@@ -3,6 +3,7 @@ import base64
 import re
 import json
 import time
+import sys
 from conpty import Terminal
 
 root = Path(__file__).resolve().parents[2]
@@ -38,16 +39,12 @@ for _ in range(4 * 1048576):
     seed ^= (seed << 17) & ((1 << 64) - 1)
     expected.append(seed & 255)
 
-# Compare the previous bulk stdout path with explicit envelope flushing. Both
-# operate through real ConPTY, using mixed binary data rather than a periodic
-# byte pattern. Report bulk behavior without assuming every Windows build loses
-# an envelope at a write boundary.
-bulk = capture("--stdio", "--mixed", "--bulk")
-print({"bulk_preserved": bulk == expected})
-assert capture("--stdio", "--mixed", "--envelopes") == expected
+# Run the production writer through both Windows handle types.
+assert capture("--stdio", "--mixed") == expected
+assert capture("--mixed") == expected
 print("ConPTY preserves complete short OSC envelopes")
 
-assert capture("--stdio", "--mixed", "--pairs") == expected
-assert capture("--mixed", "--pairs") == expected
-
-assert capture("--mixed", "--envelopes") == expected
+if "--bulk" in sys.argv:
+    # Historical throughput comparison only. Some Windows versions lose envelopes.
+    bulk = capture("--stdio", "--mixed", "--bulk")
+    print({"bulk_preserved": bulk == expected})

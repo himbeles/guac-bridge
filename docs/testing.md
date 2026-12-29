@@ -16,8 +16,14 @@ cargo xtask integration --prepared
 ```
 
 Install the [desktop build dependencies](building.md#requirements) before
-running `check`. The desktop tests cover launch validation, shell quoting,
-masked Unicode input and authenticated stops. A Linux integration test checks
+running `check`. It runs formatting, Clippy and Rust tests for the client,
+desktop manager, standalone helper and build tools. A helper test uses a real
+reverse listener and a paused Tokio clock to verify that a heartbeat extends
+its lifetime and silence releases the port.
+
+Run `integration` on x86-64 Linux or Windows. The Linux fixtures execute the
+bundled x86-64 Linux helper in a PTY. The desktop tests cover launch validation,
+shell quoting, masked Unicode input and authenticated stops. A Linux integration test checks
 tray startup on foreground and background launch and on reuse. For manual
 verification, start two local test bridges, open `guac-bridge ui`, filter down
 to one, and choose **Stop All**. Check the full count, cancel with Escape, and
@@ -40,13 +46,23 @@ Integration tests launch actual compiled clients through a real PTY. The remote 
 
 The gateway is simulated; these tests do not measure a deployed guacd, real SSH authentication or corporate login infrastructure. Use the benchmark against a real deployment to measure that path.
 
-Windows server tests run on Windows Server 2022 and the latest Windows runner. A real ConPTY connects PowerShell, the uploaded Windows helper, and TCP test services through a simulated Guacamole gateway. Tests check all byte values, half-close, first upload, cache reuse and repair, SSH and RDP-command forwarding, and streamed HTTP responses. Short OSC envelopes carry Windows output without console byte transformations; Linux retains its binary carrier. The ConPTY probe compares bulk and separately flushed OSC writes using deterministic mixed binary data.
+Windows console tests run on Windows Server 2022 and the latest Windows runner.
+To build the console examples and run just this suite on Windows, use
 
 ```shell
-python -m unittest discover -s tests/windows -v
+cargo xtask integration --suite console
 ```
 
-Build the client, helper and console fixture examples first, with both helper assets present; see the Windows server workflow.
+The [native workflow](../.github/workflows/publish.yaml) reuses both prepared
+helpers. ConPTY tests exercise PowerShell and `cmd.exe`, helper cache repair,
+binary transfers, half-close and streamed HTTP. The [console probe](benchmarking.md)
+verifies both output handles with deterministic binary data.
+
+Each Windows management or bootstrap test creates a temporary profile for its
+registrations, logs, tray window, manager and helper cache. The test verifies
+that the CLI recognizes the profile before allowing `prepare-update`.
+The manager test filters the list before confirming **Stop All** and replaces
+one registration to verify that only the originally confirmed instances stop.
 
 ## Test against a local Apache Guacamole server
 

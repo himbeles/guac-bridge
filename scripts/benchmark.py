@@ -78,7 +78,7 @@ async def trial(args):
                 return total
             for _ in range(args.repeats):
                 await command('start')
-                wire_start = len(term.all_input)
+                wire_start = term.upload_bytes
                 start = time.perf_counter()
                 latencies = []
                 if args.idle_seconds:
@@ -103,7 +103,7 @@ async def trial(args):
                 elapsed = time.perf_counter()-start
                 counters = await command('stop')
                 results.append({**counters, 'bytes_each_direction': total, 'elapsed_s': elapsed,
-                    'mib_per_s_each_direction': total/1048576/elapsed, 'input_wire_bytes': len(term.all_input)-wire_start,
+                    'mib_per_s_each_direction': total/1048576/elapsed, 'input_wire_bytes': term.upload_bytes-wire_start,
                     **({'ping_median_ms': statistics.median(latencies), 'ping_p95_ms': sorted(latencies)[int(len(latencies)*.95)]} if latencies else {})})
             child.stdin.write(b'quit\n')
             await child.stdin.drain()

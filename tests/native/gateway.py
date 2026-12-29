@@ -8,29 +8,7 @@ import pty
 import re
 import shutil
 from aiohttp import web
-
-
-def instruction(*values):
-    return ','.join(f'{len(v)}.{v}' for v in values) + ';'
-
-
-def parse(text):
-    """Test requests contain ASCII instructions; the Rust parser handles general Unicode."""
-    pos = 0
-    while pos < len(text):
-        values = []
-        while True:
-            dot = text.index('.', pos)
-            size = int(text[pos:dot])
-            pos = dot + 1
-            values.append(text[pos:pos+size])
-            pos += size
-            separator = text[pos]
-            pos += 1
-            if separator == ';':
-                break
-            assert separator == ','
-        yield values
+from guacamole_fixture import instruction, parse
 
 
 class DelayedQueue(asyncio.Queue):
@@ -46,7 +24,7 @@ class DelayedQueue(asyncio.Queue):
 
 
 class Terminal:
-    def __init__(self, home, drop_upload_after=None, latency=0):
+    def __init__(self, home, drop_upload_after=None, latency=0, capture=False):
         self.home = home
         # Fault injection: acknowledge a blob but drop it before the remote PTY.
         self.drop_upload_after = drop_upload_after
@@ -58,11 +36,11 @@ class Terminal:
         self.drop_every = 0
         self.live_large_count = 0
         self.raw = b''
-        self.screen = bytearray()
+        self.screen = bytearray() if capture else None
         self.open = False
         self.stream = 0
         self.upload_bytes = 0
-        self.all_input = bytearray()
+        self.all_input = bytearray() if capture else None
 
     async def start(self):
         self.fd, slave = pty.openpty()
@@ -92,7 +70,8 @@ class Terminal:
         except OSError:
             self.loop.remove_reader(self.fd)
             return
-        self.screen.extend(data)
+        if self.screen is not None:
+            self.screen.extend(data)
         self.raw += data
         while self.raw:
             if not self.open:
@@ -126,7 +105,8 @@ class Terminal:
             elif op == 'blob':
                 payload = base64.b64decode(values[1])
                 assert len(payload) <= 6048
-                self.all_input.extend(payload)
+                if self.all_input is not None:
+                    self.all_input.extend(payload)
                 self.upload_bytes += len(payload)
                 if self.drop_upload_after is not None and self.upload_bytes > self.drop_upload_after:
                     self.dropped_upload_bytes = len(payload)
@@ -154,12 +134,20 @@ class Terminal:
                         await asyncio.sleep(.001)
                 await self.output.put(instruction('ack', '0', 'Written', '0'))
 
+    def hangup(self):
+        if self.fd is not None:
+            self.loop.remove_reader(self.fd)
+            os.close(self.fd)
+            self.fd = None
+
     async def close(self):
-        self.loop.remove_reader(self.fd)
-        os.close(self.fd)
-        if self.proc.returncode is None:
+        self.hangup()
+        # Give the helper time to observe EOF before forcing fixture teardown.
+        try:
+            await asyncio.wait_for(self.proc.wait(), 1)
+        except TimeoutError:
             with contextlib.suppress(ProcessLookupError):
-                self.proc.terminate()
+                self.proc.kill()
             await asyncio.wait_for(self.proc.wait(), 5)
 
 
@@ -168,7 +156,7 @@ class Gateway:
         self.home = home
         self.drop_upload_after = None
         self.one_way_latency = 0
-        self.upload_ack_delay = 0.0
+        self.capture = False
         self.upload_ack_count = 0
         self.hold_input_acks = False
         self.held_input_acks = []
@@ -199,7 +187,7 @@ class Gateway:
         assert request.query['GUAC_ID'] == '1'
         ws = self.ws = web.WebSocketResponse(protocols=('guacamole',))
         await ws.prepare(request)
-        term = Terminal(self.home, self.drop_upload_after, self.one_way_latency)
+        term = Terminal(self.home, self.drop_upload_after, self.one_way_latency, self.capture)
         self.terminals.append(term)
         await term.start()
         async def write():
@@ -211,8 +199,6 @@ class Gateway:
                     continue
                 if values[0]=='blob' and b':CHUNK:' in base64.b64decode(values[2]):
                     self.upload_ack_count+=1
-                    if self.upload_ack_delay:
-                        await asyncio.sleep(self.upload_ack_delay)
                 await ws.send_str(message)
         incoming = DelayedQueue(self.one_way_latency)
         async def consume():

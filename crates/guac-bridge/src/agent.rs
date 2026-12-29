@@ -5,7 +5,7 @@ use guac_bridge::diagnostics;
 use guac_bridge::{FRAME, Frame, Kind, WINDOW};
 use std::{collections::HashMap, io::Write, sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::{Semaphore, mpsc, oneshot, watch},
     task::JoinHandle,
@@ -48,21 +48,19 @@ struct Channel {
     credits: Arc<Semaphore>,
     task: JoinHandle<()>,
     eof: bool,
-    opened: Option<oneshot::Sender<Result<(), String>>>,
+    opened: Option<oneshot::Sender<()>>,
 }
 async fn connection(
     id: u32,
     stream: Option<TcpStream>,
-    opened: oneshot::Receiver<Result<(), String>>,
+    opened: oneshot::Receiver<()>,
     args: Arc<Args>,
     mut input: mpsc::Receiver<Option<Vec<u8>>>,
     credits: Arc<Semaphore>,
     output: mpsc::Sender<Frame>,
 ) -> Result<()> {
     let stream = if let Some(stream) = stream {
-        tokio::time::timeout(Duration::from_secs(args.connect_timeout), opened)
-            .await??
-            .map_err(anyhow::Error::msg)?;
+        tokio::time::timeout(Duration::from_secs(args.connect_timeout), opened).await??;
         stream
     } else {
         tokio::time::timeout(
@@ -165,6 +163,7 @@ fn start_channel(
     );
 }
 async fn read_input(
+    mut stdin: impl AsyncRead + Unpin,
     sender: mpsc::Sender<Frame>,
     output: watch::Sender<Option<Frame>>,
     windows: bool,
@@ -176,7 +175,6 @@ async fn read_input(
         // or redirected stream reader. Keep blocking console I/O off Tokio.
         return tokio::task::spawn_blocking(move || read_console_input(sender, output)).await?;
     }
-    let mut stdin = tokio::io::stdin();
     let mut decoder = guac_bridge::terminal_wire::InputDecoder::default();
     let mut chunk = [0; 16384];
     loop {
@@ -295,9 +293,6 @@ fn write_frame(
 async fn serve(args: Arc<Args>, stdout: &mut impl Write) -> Result<()> {
     #[cfg(unix)]
     let _terminal = guac_bridge::RawTerminal::enter()?;
-    let mut reliable_output = args.reliable_output.then(|| {
-        guac_bridge::terminal_wire::ReliableOutput::new(Duration::from_secs(args.connect_timeout))
-    });
     if !args.windows_console {
         write!(
             stdout,
@@ -314,6 +309,18 @@ async fn serve(args: Arc<Args>, stdout: &mut impl Write) -> Result<()> {
     } else {
         None
     };
+    relay(args, listener, tokio::io::stdin(), stdout).await
+}
+
+async fn relay(
+    args: Arc<Args>,
+    listener: Option<TcpListener>,
+    stdin: impl AsyncRead + Unpin + Send + 'static,
+    stdout: &mut impl Write,
+) -> Result<()> {
+    let mut reliable_output = args.reliable_output.then(|| {
+        guac_bridge::terminal_wire::ReliableOutput::new(Duration::from_secs(args.connect_timeout))
+    });
     let ready = serde_json::to_vec(
         &serde_json::json!({"package_version":env!("CARGO_PKG_VERSION"),"version":5,"protocol":"tcp","reverse":args.reverse,"listen":if args.reverse {Some(format!("{}:{}",if args.remote_host.contains(':') {format!("[{}]",args.remote_host)} else {args.remote_host.clone()},args.remote_port))} else {None},"window":args.window,"frame_size":args.frame_size,"input_protocol":"reliable-v1","output_protocol":if args.reliable_output {"reliable-v1"} else {"plain"}}),
     )?;
@@ -331,7 +338,7 @@ async fn serve(args: Arc<Args>, stdout: &mut impl Write) -> Result<()> {
     let windows = args.windows_console;
     let (input_output, mut input_acks) = watch::channel(None);
     let stdin_task = tokio::spawn(async move {
-        if let Err(error) = read_input(input_tx, input_output, windows).await {
+        if let Err(error) = read_input(stdin, input_tx, input_output, windows).await {
             let _ = error_tx.send(error).await;
         }
     });
@@ -340,7 +347,7 @@ async fn serve(args: Arc<Args>, stdout: &mut impl Write) -> Result<()> {
     heartbeat.tick().await;
     let mut input_acks_open = true;
     let mut next_id = 1u32;
-    let mut last_input = std::time::Instant::now();
+    let mut last_input = tokio::time::Instant::now();
     let mut output_tick = tokio::time::interval(Duration::from_millis(25));
     let stop = termination();
     tokio::pin!(stop);
@@ -379,7 +386,7 @@ async fn serve(args: Arc<Args>, stdout: &mut impl Write) -> Result<()> {
                         if let Some(error)=error_rx.recv().await {return Err(error);}
                         break;
                     };
-                    last_input=std::time::Instant::now();
+                    last_input=tokio::time::Instant::now();
                     let id=frame.id;
                     match frame.kind {
                         Kind::OutputAck=>{
@@ -401,7 +408,7 @@ async fn serve(args: Arc<Args>, stdout: &mut impl Write) -> Result<()> {
                             ensure!(args.reverse,"Unexpected channel open confirmation");
                             if let Some(channel)=channels.get_mut(&id) {
                                 let opened=channel.opened.take().context("Duplicate channel open confirmation")?;
-                                let _=opened.send(Ok(()));
+                                let _=opened.send(());
                             }
                         },
                         Kind::Error=>{
@@ -647,4 +654,37 @@ impl Drop for WindowsTerminal {
             SetStdHandle(STD_OUTPUT_HANDLE, self.standard_output);
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverse_listener_stays_open_until_client_heartbeat_expires() -> Result<()> {
+    use tokio::time::{sleep, timeout};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let mut args = Args::parse_from(["agent", "--stdio", "--reverse"]);
+    args.remote_port = addr.port();
+    let (mut client, stdin) = tokio::io::duplex(1024);
+    let agent = tokio::spawn(async move {
+        relay(Arc::new(args), Some(listener), stdin, &mut std::io::sink()).await
+    });
+
+    // A real framed heartbeat at 36s must keep the listener alive through
+    // the 80s check, beyond the original 45s deadline. Keep stdin open.
+    sleep(Duration::from_secs(36)).await;
+    let frame = guac_bridge::encode_plain(&Frame::control(Kind::Heartbeat, 0))?;
+    client
+        .write_all(&guac_bridge::reliable::record(1, &frame)?)
+        .await?;
+    sleep(Duration::from_secs(45)).await;
+    assert!(!agent.is_finished());
+    assert_eq!(
+        std::net::TcpListener::bind(addr).unwrap_err().kind(),
+        std::io::ErrorKind::AddrInUse
+    );
+
+    let error = timeout(Duration::from_secs(10), agent).await??.unwrap_err();
+    assert!(error.to_string().contains("Client heartbeat lost"));
+    let _rebound = TcpListener::bind(addr).await?;
+    Ok(())
 }

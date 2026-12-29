@@ -75,10 +75,12 @@ To try a locally built wheel in an isolated tool environment, run
 `uv tool install --from dist/FILE.whl guac-bridge`, then `guac-bridge ui`.
 The release profile strips binaries and wheels use maximum deflate compression.
 `python scripts/check_license_packages.py dist` checks the programs, notices
-and a 100 MB per-file budget for Python distributions.
+and a 100 MB per-file budget for Python distributions. Add `--staged-helpers`
+when both matching helper assets are present. CI uses this check to verify
+each wheel contains exactly one copy of each helper in its CLI and none in the UI.
 
-Cargo's target directory is discovered from `cargo metadata`; binary locations
-come from compiler-artifact messages. The existing integration supervisors expect
+Build and packaging tasks read executable paths from Cargo's compiler-artifact
+messages. The integration supervisors expect
 `target/release`, so use the default target directory and native host target when
 running them. `PYTHON` selects their interpreter.
 

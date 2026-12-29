@@ -35,7 +35,11 @@ This block acknowledgment applies **only to first-time Linux helper deployment**
 
 Guacamole login and the forwarded SSH/API authentication are separate. Saved Guacamole passwords use Windows Credential Manager, macOS Keychain or Linux Secret Service. Passwords are never stored in bridge state files. Managed startup passes the password to the child through an anonymous pipe.
 
-`tcp`, `ssh` and `rdp` start or reuse a managed background client by default. Use `--foreground` for an attached bridge that stops with Ctrl+C. Background startup relays its startup progress to the calling console, and waits until its listener and helper are ready. It reuses a running bridge only when destination and transport settings match. Background clients remain running after SSH exits. `guac-bridge stop --port PORT` sends an authenticated command over a separate local loopback control socket and closes every active connection. It never kills a process merely because its PID appears in a stale state file. `--status` queries the same socket. Windows background startup creates no extra console.
+`tcp`, `ssh` and `rdp` start or reuse a managed background client by default. Startup reports progress in the calling console and waits until the listener and helper are ready. Windows opens no extra console. Background clients keep running after SSH exits. Use `--foreground` for an attached bridge that stops with Ctrl+C.
+
+Reuse requires matching destinations and transport settings, including `--max-connections` and `--connect-timeout`. Explicit defaults match omitted options. You can still list, inspect and stop bridges started by older clients. If their registration lacks these limits, stop and restart them once.
+
+`guac-bridge stop --port PORT` authenticates over a separate loopback control socket, closes active connections and releases the local listening port. You can bind that port again immediately after a successful stop. `--status` queries the same control socket. A stale PID alone cannot authorize a stop.
 
 A connection failure ends the client and its helper session. Cached executables remain for later connections. New client releases carry their own helper; the server does not need a runtime installation, package index, root privileges or internet access.
 

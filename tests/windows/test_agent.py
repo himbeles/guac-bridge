@@ -3,6 +3,7 @@ from pathlib import Path
 from conpty import Terminal
 
 ROOT = Path(__file__).resolve().parents[2]
+AGENT = ROOT / "crates/guac-bridge/assets/guac-bridge-agent-windows-x86_64.exe"
 PATTERN = re.compile(rb"\x1b\]482202;2;GBW1:([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)")
 
 
@@ -91,7 +92,7 @@ class Frames:
 class AgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_fatal_report_survives_console_session_teardown(self):
         t = Terminal([
-            str(ROOT / "target/release/guac-bridge-agent.exe"),
+            str(AGENT),
             "--stdio", "--windows-console",
         ])
         try:
@@ -125,7 +126,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         target = await asyncio.start_server(echo, "127.0.0.1", 0)
         t = Terminal(
             [
-                str(ROOT / "target/release/guac-bridge-agent.exe"),
+                str(AGENT),
                 "--stdio",
                 "--windows-console",
                 "--target-port",

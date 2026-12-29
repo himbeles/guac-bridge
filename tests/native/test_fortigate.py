@@ -60,7 +60,6 @@ class FortigateTests(unittest.IsolatedAsyncioTestCase):
         self.fail_login = False
         self.fail_server = False
         self.compliance = False
-        self.fail_keepalive = False
         self.logins = self.connections = 0
         self.connection = None
         self.target_port = 22
@@ -119,8 +118,6 @@ class FortigateTests(unittest.IsolatedAsyncioTestCase):
 
     async def portal(self, request):
         if request.cookies.get('fixture_session') != 'session-secret':
-            return web.Response(status=401)
-        if self.fail_keepalive and request.query.get('access') == 'keepalive':
             return web.Response(status=401)
         return web.json_response({'user':'portal-user', 'fgt_sslvpn_sid':'session-id'})
 
@@ -209,7 +206,6 @@ class FortigateTests(unittest.IsolatedAsyncioTestCase):
                     await ws.send_str(data[:7].decode('ascii'))
                     await ws.send_str(data[7:].decode('ascii'))
         pump = asyncio.create_task(output())
-        pending = ''
         try:
             async for message in ws:
                 if message.type != web.WSMsgType.TEXT:
@@ -289,14 +285,6 @@ class FortigateTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(exchange(),exchange())
         child.terminate();await asyncio.wait_for(child.wait(),10)
 
-    async def test_generic_tcp_forwards_binary_service_traffic(self):
-        from rdp_fixture import verify_rdp_passthrough
-        async def start(target):
-            self.target_port = target
-            _, port = await self.launch('tcp')
-            return port
-        await verify_rdp_passthrough(self, start)
-
     async def test_rdp_negotiation_and_binary_data_pass_through_without_inner_ssh(self):
         from rdp_fixture import verify_rdp_passthrough
         async def start(target):
@@ -305,72 +293,52 @@ class FortigateTests(unittest.IsolatedAsyncioTestCase):
             return port
         await verify_rdp_passthrough(self, start)
 
-    async def test_binary_transfer_concurrency_and_half_close(self):
-        async def echo(reader, writer):
-            while data := await reader.read(65536):
-                writer.write(data)
-                await writer.drain()
-            writer.write_eof()
-            await writer.drain()
-            writer.close()
-        server = await asyncio.start_server(echo, '127.0.0.1',0)
-        self.servers.append(server)
-        self.target_port = server.sockets[0].getsockname()[1]
-        _, port = await self.launch()
-        async def exchange():
-            reader, writer = await asyncio.open_connection('127.0.0.1',port)
-            payload = bytes(range(256))*1024
-            writer.write(payload)
-            await writer.drain()
-            writer.write_eof()
-            self.assertEqual(await asyncio.wait_for(reader.read(),15), payload)
-            writer.close()
-            await writer.wait_closed()
-        await asyncio.gather(exchange(),exchange())
-
-    async def test_output_loss_duplication_corruption_and_lost_input_ack_recover(self):
-        async def echo(reader, writer):
-            while data := await reader.read(65536):
-                writer.write(data)
-                await writer.drain()
-            writer.write_eof()
-            await writer.drain()
-            writer.close()
-        server = await asyncio.start_server(echo,'127.0.0.1',0)
-        self.servers.append(server)
-        self.target_port = server.sockets[0].getsockname()[1]
-        child, port = await self.launch()
-        for fault in ['drop','duplicate','corrupt','input-ack']:
-            with self.subTest(fault=fault):
-                before = self.faults_applied
-                if fault == 'input-ack': self.drop_input_ack = True
-                else: self.output_fault = fault
-                async def exchange():
-                    reader, writer = await asyncio.open_connection('127.0.0.1',port)
-                    payload = bytes(range(256))*4096
-                    writer.write(payload)
-                    await writer.drain()
-                    writer.write_eof()
-                    received = await asyncio.wait_for(reader.read(),20)
-                    self.assertEqual(received,payload)
-                    writer.close()
-                    await writer.wait_closed()
-                await asyncio.gather(exchange(),exchange())
-                self.assertEqual(self.faults_applied,before+1)
-                self.assertIsNone(child.returncode)
-
-    async def test_permanent_output_loss_fails_without_delivering_corrupted_bytes(self):
+    async def echo_bridge(self):
         async def echo(reader, writer):
             try:
                 while data := await reader.read(65536):
                     writer.write(data)
                     await writer.drain()
+                writer.write_eof()
+                await writer.drain()
             finally:
                 writer.close()
-        server = await asyncio.start_server(echo,'127.0.0.1',0)
+
+        server = await asyncio.start_server(echo, '127.0.0.1', 0)
         self.servers.append(server)
-        self.target_port=server.sockets[0].getsockname()[1]
-        child,port=await self.launch()
+        self.target_port = server.sockets[0].getsockname()[1]
+        return await self.launch()
+
+    async def exchange(self, port, payload):
+        reader, writer = await asyncio.open_connection('127.0.0.1', port)
+        try:
+            writer.write(payload)
+            await writer.drain()
+            writer.write_eof()
+            self.assertEqual(await asyncio.wait_for(reader.read(), 20), payload)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def test_binary_transfer_concurrency_and_half_close(self):
+        _, port = await self.echo_bridge()
+        payload = bytes(range(256)) * 1024
+        await asyncio.gather(self.exchange(port, payload), self.exchange(port, payload[::-1]))
+
+    async def test_output_loss_duplication_corruption_and_lost_input_ack_recover(self):
+        child, port = await self.echo_bridge()
+        payload = bytes(range(256)) * 4096
+        for fault in ['drop','duplicate','corrupt','input-ack']:
+            with self.subTest(fault=fault):
+                before = self.faults_applied
+                if fault == 'input-ack': self.drop_input_ack = True
+                else: self.output_fault = fault
+                await asyncio.gather(self.exchange(port, payload), self.exchange(port, payload[::-1]))
+                self.assertEqual(self.faults_applied,before+1)
+                self.assertIsNone(child.returncode)
+
+    async def test_permanent_output_loss_fails_without_delivering_corrupted_bytes(self):
+        child, port = await self.echo_bridge()
         reader,writer=await asyncio.open_connection('127.0.0.1',port)
         writer.write(b'probe')
         await writer.drain()

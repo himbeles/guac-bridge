@@ -120,60 +120,19 @@ pub(crate) fn handle(mut args: BridgeOptions, executable: &std::path::Path) -> R
     command
         .arg(args.mode.as_str())
         .arg(args.url.as_deref().context("URL is required")?);
-    for (flag, value) in [
-        ("--user", args.username.clone()),
-        ("--server-host", args.server_host.clone()),
-        ("--server-user", args.server_user.clone()),
-        ("--connection-id", args.connection_id.clone()),
-        ("--data-source", args.data_source.clone()),
-        ("--ca-file", args.ca_file.clone()),
-        ("--server-command", args.server_command.clone()),
-        ("--debug-log", args.debug_log.clone()),
-        ("--server-debug-log", args.server_debug_log.clone()),
-    ] {
-        if let Some(v) = value {
-            command.args([flag, &v]);
-        }
+    command.args(super::transport_args(&args));
+    command.arg("--user").arg(user);
+    if let Some(server_user) = &args.server_user {
+        command.arg("--server-user").arg(server_user);
     }
-    if args.reverse {
-        command.arg("--reverse");
-    }
-    command.args([
-        "--host",
-        &args.host.to_string(),
-        "--gateway",
-        args.gateway.argument(),
-        "--server-port",
-        &args.server_port.to_string(),
-        "--upload-batch-size",
-        &args.upload_batch_size.to_string(),
-        "--server-os",
-        args.server_os.as_str(),
-        "--port",
-        &args.port().to_string(),
-        "--remote-port",
-        &args.remote_port().to_string(),
-        "--remote-host",
-        &args.remote_host,
-        "--window",
-        &args.window.to_string(),
-        "--input-window",
-        &args.input_window.to_string(),
-        "--frame-size",
-        &args.frame_size.to_string(),
-        "--connect-timeout",
-        &args.connect_timeout.to_string(),
-        "--startup-delay",
-        &args.startup_delay.to_string(),
-        "--max-connections",
-        &args.max_connections.to_string(),
-        "--managed-child",
-    ]);
+    command
+        .arg("--startup-delay")
+        .arg(args.startup_delay.to_string());
+    command.arg("--managed-child");
     for (flag, set) in [
         ("--save-password", args.save_password),
         ("--save-server-password", args.save_server_password),
         ("--no-keyring", args.no_keyring),
-        ("--insecure", args.insecure),
     ] {
         if set {
             command.arg(flag);

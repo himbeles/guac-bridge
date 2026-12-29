@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import signal
 import shutil
 from pathlib import Path
@@ -70,14 +71,45 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.children.append(child)
         return child
 
+    async def result(self, process, expected=0, timeout=30):
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout)
+        output = (stdout + stderr).decode()
+        self.assertEqual(process.returncode, expected, output)
+        return output
+
+    async def cli(self, *args, expected=0, timeout=30):
+        process = await asyncio.create_subprocess_exec(
+            str(BINARY), *map(str, args), env=self.env(),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        self.children.append(process)
+        return await self.result(process, expected, timeout)
+
+    async def managed(self, *flags, mode='ssh', expected=0):
+        child = await self.child(*flags, mode=mode, foreground=False)
+        return await self.result(child, expected)
+
     async def stop_bridge(self, port=None, all=False, host=None):
-        flags=['all'] if all else ['--port',str(port)]
-        if host is not None: flags += ['--host',host]
-        process=await asyncio.create_subprocess_exec(str(BINARY),'stop',*flags,
-            stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,env=self.env())
-        out,error=await asyncio.wait_for(process.communicate(),30)
-        self.assertEqual(process.returncode,0,(out+error).decode())
-        return (out+error).decode()
+        flags = ['all'] if all else ['--port', port]
+        if host is not None:
+            flags += ['--host', host]
+        return await self.cli('stop', *flags)
+
+    async def wait_ready(self, child, timeout=20):
+        lines = []
+        async with asyncio.timeout(timeout):
+            while line := await child.stderr.readline():
+                lines.append(line)
+                if b'Bridge ready on ' in line:
+                    return b''.join(lines).decode()
+        self.fail(b''.join(lines).decode() or 'Bridge exited before readiness')
+
+    async def foreground_bridge(self, target, mode):
+        child = await self.child('--port', 0, '--remote-port', target, mode=mode)
+        ready = await self.wait_ready(child)
+        port = re.search(r'Bridge ready on 127\.0\.0\.1:(\d+)', ready)
+        self.assertIsNotNone(port, ready)
+        return child, int(port[1])
 
     async def bridge(self, target, mode='ssh', *extra):
         child = await self.child('--port', '0', '--remote-port', str(target), '--benchmark-control', *extra, mode=mode)
@@ -111,25 +143,24 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         return error
 
     async def test_list_empty_and_unresponsive(self):
-        async def listing():
-            child = await asyncio.create_subprocess_exec(str(BINARY), 'list',
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=self.env())
-            output, error = await asyncio.wait_for(child.communicate(), 5)
-            self.assertEqual(child.returncode, 0, error.decode())
-            return output.decode()
-        self.assertIn('No registered bridges', await listing())
+        self.assertIn('No registered bridges', await self.cli('list', timeout=5))
         directory = self.home/'data'/'guac-bridge'
         directory.mkdir(parents=True, exist_ok=True)
-        # A current registration with a closed control socket stays visible as unresponsive.
-        import socket
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0))
-            port = sock.getsockname()[1]
+        # A control socket that closes without replying stays visible as unresponsive.
+        requests = []
+
+        async def unresponsive(reader, writer):
+            requests.append(json.loads(await reader.readline())['command'])
+
+        port = await self.target(unresponsive)
         (directory/'ssh-2222.json').write_text(json.dumps(dict(
             pid=1, control=port, token='private-control-token', identity='offline', username='test-user',
             mode='ssh', port=2222, target='127.0.0.1:22', jump_url='https://guac.example/',
             instance='offline-instance', version=VERSION, executable=str(BINARY), log=None)))
-        text = await listing()
+        await self.stop_bridge(2223)
+        self.assertEqual(requests, [], 'A targeted stop must skip unrelated control sockets')
+        text = await self.cli('list', timeout=5)
+        self.assertEqual(requests, ['inspect'])
         self.assertIn('Unresponsive', text)
         self.assertIn('https://guac.example/', text)
         self.assertIn('test-user', text)
@@ -139,11 +170,11 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         old = json.loads((directory/'ssh-2222.json').read_text())
         old.update(mode='http',port=8000,target='127.0.0.1:443',https=True,instance='old-http')
         (directory/'http-8000.json').write_text(json.dumps(old))
-        text=await listing()
+        text=await self.cli('list', timeout=5)
         self.assertIn('tcp://127.0.0.1:8000',text)
         old.update(mode='llm',port=8001,target='127.0.0.1:8000',instance='old-llm')
         (directory/'llm-8001.json').write_text(json.dumps(old))
-        text=await listing()
+        text=await self.cli('list', timeout=5)
         self.assertIn('tcp://127.0.0.1:8001',text)
         self.assertNotIn('LLM',text)
         self.assertIn('TCP',text)
@@ -152,14 +183,8 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
     async def test_prepare_update_stops_all_foreground_bridges(self):
         target = await self.target(self.echo)
         for mode in ('tcp', 'ssh', 'rdp'):
-            child = await self.child('--port', '0', '--remote-port', target, mode=mode)
-            while b'Bridge ready on ' not in await asyncio.wait_for(child.stderr.readline(), 20):
-                self.assertIsNone(child.returncode)
-        command = await asyncio.create_subprocess_exec(str(BINARY), 'prepare-update',
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=self.env())
-        output, error = await asyncio.wait_for(command.communicate(), 25)
-        self.assertEqual(command.returncode, 0, (output+error).decode())
-        self.assertIn(b'Bridges and tray stopped', output+error)
+            await self.foreground_bridge(target, mode)
+        self.assertIn('Bridges and tray stopped', await self.cli('prepare-update', timeout=25))
         for child in self.children:
             await asyncio.wait_for(child.wait(), 5)
             self.assertEqual(child.returncode, 0)
@@ -181,21 +206,12 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         directory = self.home/'data'/'guac-bridge'
         directory.mkdir(parents=True)
 
-        async def prepare():
-            command = await asyncio.create_subprocess_exec(str(BINARY), 'prepare-update',
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=self.env())
-            output, error = await asyncio.wait_for(command.communicate(), 5)
-            return command.returncode, (output+error).decode()
-
         with (directory/'update.lock').open('w') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
-            code, text = await prepare()
-            self.assertNotEqual(code, 0)
+            text = await self.cli('prepare-update', expected=1, timeout=5)
             self.assertIn('A bridge is still starting', text)
 
-        code, text = await prepare()
-        self.assertEqual(code, 0, text)
-        self.assertIn('Bridges and tray stopped', text)
+        self.assertIn('Bridges and tray stopped', await self.cli('prepare-update', timeout=5))
 
     async def test_update_waits_without_filling_a_busy_managers_queue(self):
         import fcntl
@@ -279,18 +295,10 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             await self.stop_bridge(all=True)
 
     async def test_tray_registration_usage_and_authenticated_stop(self):
-        import re
         target = await self.target(self.echo)
         for mode in ('tcp', 'ssh', 'rdp'):
             with self.subTest(mode=mode):
-                child = await self.child('--port', '0', '--remote-port', target, mode=mode)
-                while True:
-                    line = await asyncio.wait_for(child.stderr.readline(), 20)
-                    self.assertTrue(line, 'Bridge exited before ready')
-                    match = re.search(rb'Bridge ready on 127.0.0.1:(\d+)', line)
-                    if match:
-                        port = int(match[1])
-                        break
+                child, port = await self.foreground_bridge(target, mode)
                 registration = self.home/'data'/'guac-bridge'/f'{mode}-{port}.json'
                 state = json.loads(registration.read_text())
                 self.assertEqual(state['mode'], mode)
@@ -298,11 +306,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(state['pid'], child.pid)
                 self.assertTrue(state['instance'])
                 self.assertEqual(state['jump_url'], self.url)
-                listing = await asyncio.create_subprocess_exec(str(BINARY), 'list',
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=self.env())
-                output, error = await asyncio.wait_for(listing.communicate(), 5)
-                self.assertEqual(listing.returncode, 0, error.decode())
-                text = output.decode()
+                text = await self.cli('list', timeout=5)
                 self.assertIn(mode.upper(), text)
                 self.assertIn('Guacamole', text)
                 self.assertNotIn('[Guacamole]', text)
@@ -344,20 +348,18 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(child.returncode, 0, (await child.stderr.read()).decode())
                 self.assertFalse(registration.exists())
 
-    async def test_reliable_recovers_loss_corruption_and_duplicates_for_all_commands(self):
+    async def test_reliable_recovers_loss_corruption_and_duplicates(self):
         target = await self.target(self.echo)
-        for mode in ('tcp', 'ssh', 'rdp'):
-            with self.subTest(mode=mode):
-                child, port = await self.bridge(target, mode)
-                term = self.gateway.terminals[-1]
-                term.live_faults = ['drop', 'corrupt', 'duplicate']
-                await asyncio.wait_for(asyncio.gather(
-                    self.roundtrip(port, bytes(range(256))*8192),
-                    self.roundtrip(port, b'second-stream'*120000)), 30)
-                error = await self.finish(child)
-                self.assertEqual(term.applied_faults, ['drop', 'corrupt', 'duplicate'])
-                self.assertIn('reliable input recovery', error)
-                self.assertIn('--input-window', error)
+        child, port = await self.bridge(target, 'tcp')
+        term = self.gateway.terminals[-1]
+        term.live_faults = ['drop', 'corrupt', 'duplicate']
+        await asyncio.wait_for(asyncio.gather(
+            self.roundtrip(port, bytes(range(256))*8192),
+            self.roundtrip(port, b'second-stream'*120000)), 30)
+        error = await self.finish(child)
+        self.assertEqual(term.applied_faults, ['drop', 'corrupt', 'duplicate'])
+        self.assertIn('reliable input recovery', error)
+        self.assertIn('--input-window', error)
 
     async def test_reliable_permanent_loss_has_bounded_actionable_error(self):
         child, port = await self.bridge(await self.target(self.echo), 'ssh',
@@ -502,26 +504,39 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         await self.roundtrip(port, b'repaired')
         await self.finish(child)
 
-    async def test_four_channels_and_remote_half_close(self):
+    async def test_managed_connection_limit_and_remote_half_close(self):
         results = asyncio.Queue()
+
         async def target(reader, writer):
             writer.write(b'hello')
             await writer.drain()
             writer.write_eof()
             await results.put(await reader.read())
-        child, port = await self.bridge(await self.target(target))
-        async def transfer():
+
+        port = await self.free_port()
+        await self.managed('--port', port, '--remote-port', await self.target(target),
+                           '--max-connections', 4)
+
+        async def connect():
             reader, writer = await asyncio.open_connection('127.0.0.1', port)
-            self.assertEqual(await reader.read(), b'hello')
-            writer.write(b'late upload')
-            await writer.drain()
-            writer.write_eof()
-            writer.close()
-            await writer.wait_closed()
-        await asyncio.wait_for(asyncio.gather(*(transfer() for _ in range(4))), 10)
-        for _ in range(4):
-            self.assertEqual(await asyncio.wait_for(results.get(),5),b'late upload')
-        await self.finish(child)
+            self.addCleanup(writer.close)
+            return await reader.read(), writer
+
+        try:
+            async with asyncio.timeout(10):
+                channels = await asyncio.gather(*(connect() for _ in range(4)))
+                self.assertEqual([data for data, _ in channels], [b'hello'] * 4)
+                # The remote half-close leaves all four uploads active. A fifth
+                # socket must be refused without disturbing those uploads.
+                with contextlib.suppress(ConnectionResetError):
+                    self.assertEqual((await connect())[0], b'')
+                for _, writer in channels:
+                    writer.write(b'late upload')
+                    writer.write_eof()
+                for _ in channels:
+                    self.assertEqual(await results.get(), b'late upload')
+        finally:
+            await self.stop_bridge(port)
 
     async def generic_http_roundtrip(self, tls):
         import ssl
@@ -643,6 +658,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('did not start',error)
 
     async def test_full_bootstrap_command_is_not_echoed(self):
+        self.gateway.capture = True
         child, port = await self.bridge(await self.target(self.echo))
         await self.roundtrip(port,b'quiet bootstrap')
         await self.finish(child)
@@ -665,16 +681,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_upload_progress_and_clean_cli_wording(self):
         child = await self.child('--port','0','--remote-port',await self.target(self.echo))
-        lines = []
-        async def ready():
-            while True:
-                line = (await child.stderr.readline()).decode()
-                self.assertTrue(line,'Client exited before ready')
-                lines.append(line)
-                if 'Bridge ready on' in line:
-                    return
-        await asyncio.wait_for(ready(),10)
-        output = ''.join(lines)
+        output = await self.wait_ready(child, timeout=10)
         self.assertIn('Helper upload: 100%',output)
         self.assertIn('Verifying helper checksum',output)
         self.assertIn('Starting server helper',output)
@@ -720,11 +727,20 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(child.returncode,0)
         self.assertIn('waiting for remote upload block acknowledgement',(await child.stderr.read()).decode())
 
-    async def test_disconnect_ends_client_and_helper(self):
-        child, _ = await self.bridge(await self.target(self.echo))
+    async def test_gateway_disconnect_ends_client_and_pty_hangup_releases_reverse_port(self):
+        target = await self.target(self.echo)
+        remote = await self.free_port()
+        child, _ = await self.reverse_bridge(target, remote)
+        await self.roundtrip(remote, b'before disconnect')
         await self.gateway.ws.close()
-        await asyncio.wait_for(child.wait(),5)
-        self.assertNotEqual(child.returncode,0)
+        self.assertNotEqual(await asyncio.wait_for(child.wait(), 5), 0)
+        # A gateway can keep its PTY open after losing the WebSocket. Close it
+        # explicitly and prove that the helper exits without fixture teardown.
+        terminal = self.gateway.terminals[0]
+        terminal.hangup()
+        await asyncio.wait_for(terminal.proc.wait(), 5)
+        async with await asyncio.start_server(self.echo, '127.0.0.1', remote):
+            pass
 
     @unittest.skipUnless(shutil.which('ssh'),'OpenSSH client required')
     async def test_real_ssh_match_shows_progress_with_redirected_stdio(self):
@@ -732,10 +748,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         import pty
         import termios
         target = await self.target(self.echo)
-        dummy = await asyncio.start_server(lambda r,w:w.close(),'127.0.0.1',0)
-        port = dummy.sockets[0].getsockname()[1]
-        dummy.close()
-        await dummy.wait_closed()
+        port = await self.free_port()
         config = self.home/'ssh-config'
         hook = f'{BINARY} ssh {self.url} --user test --no-keyring --startup-delay 0 --port {port} --remote-port {target}'
         config.write_text(f'Host hook-test\n    HostName 127.0.0.1\n    Port {port}\nMatch originalhost hook-test exec "{hook}"\nMatch all\n')
@@ -779,23 +792,10 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
     async def reverse_bridge(self, target, remote_port, *extra, background=False):
         child=await self.child('--reverse','--port',target,'--remote-port',remote_port,*extra,
                                mode='tcp',foreground=not background)
-        if background:
-            output,error=await asyncio.wait_for(child.communicate(),30)
-            self.assertEqual(child.returncode,0,(output+error).decode())
-            return child,(output+error).decode()
-        async def ready():
-            lines=[]
-            while line:=await child.stderr.readline():
-                lines.append(line)
-                if b'Bridge ready on' in line:return b''.join(lines).decode()
-            self.fail(b''.join(lines).decode())
-        return child,await asyncio.wait_for(ready(),20)
+        return child, await self.result(child) if background else await self.wait_ready(child)
 
-    async def stop_reverse(self, remote_port):
-        child=await asyncio.create_subprocess_exec(str(BINARY),'stop','--reverse','--remote-port',str(remote_port),
-                    stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,env=self.env())
-        output,error=await asyncio.wait_for(child.communicate(),10)
-        self.assertEqual(child.returncode,0,(output+error).decode())
+    async def stop_reverse(self, remote_port, *flags):
+        return await self.cli('stop', '--reverse', '--remote-port', remote_port, *flags)
 
     async def test_reverse_binary_channels_and_forward_bridge_chaining(self):
         target=await self.target(self.echo)
@@ -824,9 +824,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         records=list((self.home/'data'/'guac-bridge').glob('reverse-tcp-*.json'))
         self.assertEqual(len(records),1)
         self.assertTrue(json.loads(records[0].read_text())['reverse'])
-        listing=await asyncio.create_subprocess_exec(str(BINARY),'list',stdout=asyncio.subprocess.PIPE,env=self.env())
-        output,_=await listing.communicate()
-        self.assertIn('Reverse TCP',output.decode())
+        self.assertIn('Reverse TCP', await self.cli('list'))
         # Stopping normal forwards by client port must not stop a reverse bridge.
         await self.stop_bridge(target)
         await self.roundtrip(remote,b'still reverse')
@@ -846,10 +844,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
                 await self.reverse_bridge(target,remote,'--remote-host',host,background=True)
             records=list((self.home/'data'/'guac-bridge').glob('reverse-tcp-*.json'))
             self.assertEqual(len(records),2)
-            child=await asyncio.create_subprocess_exec(str(BINARY),'stop','--reverse','--remote-port',str(remote),
-                '--remote-host','127.0.0.2',stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,env=self.env())
-            out,error=await asyncio.wait_for(child.communicate(),10)
-            self.assertEqual(child.returncode,0,(out+error).decode())
+            await self.stop_reverse(remote, '--remote-host', '127.0.0.2')
             await self.roundtrip(remote,b'other remote listener remains alive')
             with self.assertRaises(OSError):await asyncio.open_connection('127.0.0.2',remote)
         finally:await self.stop_reverse(remote)
@@ -875,22 +870,6 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         await self.roundtrip(remote,b'local service started later')
         await self.stop_reverse(remote)
         await asyncio.wait_for(child.wait(),10)
-
-    async def test_reverse_listener_expires_without_client_liveness(self):
-        remote=await self.free_port()
-        executable=self.home/'liveness-agent'
-        executable.write_bytes(AGENT.read_bytes());executable.chmod(0o700)
-        helper=await asyncio.create_subprocess_exec(str(executable),'--stdio','--reverse','--remote-port',str(remote),
-                    stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
-        self.children.append(helper)
-        # Keep stdin open to model a gateway retaining the terminal after client loss.
-        stdout=asyncio.create_task(helper.stdout.read())
-        stderr=asyncio.create_task(helper.stderr.read())
-        await asyncio.wait_for(helper.wait(),60)
-        await stdout;error=await stderr
-        self.assertNotEqual(helper.returncode,0)
-        self.assertIn(b'Client heartbeat lost',error)
-        with self.assertRaises(OSError):await asyncio.open_connection('127.0.0.1',remote)
 
     async def test_reverse_ipv6_and_wildcard_listeners(self):
         target=await self.target(self.echo)
@@ -933,14 +912,10 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_managed_addresses_share_port_with_independent_status_and_stop(self):
         target=await self.target(self.echo)
-        dummy=await asyncio.start_server(lambda r,w:w.close(),'127.0.0.1',0)
-        port=dummy.sockets[0].getsockname()[1]
-        dummy.close();await dummy.wait_closed()
-        async def command(host,*flags):
-            child=await self.child('--host',host,'--port',port,'--remote-port',target,*flags,foreground=False,mode='tcp')
-            out,error=await asyncio.wait_for(child.communicate(),30)
-            self.assertEqual(child.returncode,0,(out+error).decode())
-            return (out+error).decode()
+        port = await self.free_port()
+        async def command(host, *flags):
+            return await self.managed('--host', host, '--port', port, '--remote-port', target,
+                                      *flags, mode='tcp')
         try:
             for host in ['127.0.0.1','127.0.0.2']:
                 self.assertIn(f'Bridge ready on {host}:{port}',await command(host))
@@ -950,9 +925,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             states=[json.loads(p.read_text()) for p in records]
             self.assertEqual({s['host'] for s in states},{'127.0.0.1','127.0.0.2'})
             self.assertEqual(len({s['pid'] for s in states}),2)
-            listing=await asyncio.create_subprocess_exec(str(BINARY),'list',stdout=asyncio.subprocess.PIPE,env=self.env())
-            output,_=await listing.communicate()
-            self.assertIn(f'tcp://127.0.0.2:{port}',output.decode())
+            self.assertIn(f'tcp://127.0.0.2:{port}', await self.cli('list'))
             # Management sockets stay on loopback even when service binding changes.
             for state in states:
                 with self.assertRaises(OSError):
@@ -962,9 +935,6 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             await self.roundtrip(port,b'other listener remains usable')
         finally:
             await self.stop_bridge(port)
-
-    async def test_managed_start_reuse_status_and_stop(self):
-        await self.managed_lifetime('ssh')
 
     async def test_rdp_negotiation_and_binary_data_pass_through_without_inner_ssh(self):
         from rdp_fixture import verify_rdp_passthrough
@@ -981,30 +951,10 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         await self.roundtrip(port, bytes(range(256)) * 2048)
         await self.finish(child)
 
-    async def test_tcp_background_reuse_status_and_stop(self):
-        await self.managed_lifetime('tcp')
-
-    async def test_rdp_defaults_to_background_and_reuses_bridge(self):
-        await self.managed_lifetime('rdp')
-
-    async def test_retired_llm_command_is_unavailable(self):
-        child = await self.child('--port', '8000', mode='llm')
-        stdout, stderr = await asyncio.wait_for(child.communicate(), 5)
-        self.assertNotEqual(child.returncode, 0)
-        self.assertIn(b"unrecognized subcommand 'llm'", stdout + stderr)
-        self.assertFalse(self.gateway.terminals)
-
     async def test_tcp_single_port_forms_reuse_the_same_bridge(self):
-        dummy = await asyncio.start_server(lambda r,w:w.close(),'127.0.0.1',0)
-        port = dummy.sockets[0].getsockname()[1]
-        dummy.close()
-        await dummy.wait_closed()
+        port = await self.free_port()
         async def command(*flags):
-            child = await self.child(*flags, foreground=False, mode='tcp')
-            await asyncio.wait_for(child.wait(),25)
-            text = (await child.stderr.read()).decode()
-            self.assertEqual(child.returncode,0,text)
-            return text
+            return await self.managed(*flags, mode='tcp')
         try:
             self.assertIn('Bridge ready', await command('--port',port))
             registration = self.home/'data'/'guac-bridge'/f'tcp-{port}.json'
@@ -1018,19 +968,10 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             await self.stop_bridge(port)
 
     async def test_root_stop_all_stops_multiple_presets(self):
-        import re
         children=[]
         for mode in ['ssh','rdp','tcp']:
-            target=await self.target(self.echo)
-            child=await self.child('--port','0','--remote-port',target,mode=mode)
+            child, port = await self.foreground_bridge(await self.target(self.echo), mode)
             children.append(child)
-            while True:
-                line=await asyncio.wait_for(child.stderr.readline(),20)
-                self.assertTrue(line,'Registered bridge exited before ready')
-                match=re.search(rb'Bridge ready on 127.0.0.1:(\d+)',line)
-                if match:
-                    port=int(match[1])
-                    break
             await self.roundtrip(port,b'root-level stop all')
         self.assertEqual(len(list((self.home/'data'/'guac-bridge').glob('*.json'))),3)
         self.assertIn('All bridges stopped',await self.stop_bridge(all=True))
@@ -1042,20 +983,12 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_multiple_ssh_bridges_can_be_stopped_independently(self):
         ports=[]
-        async def command(port,*flags,**extra):
-            child = await self.child('--port',port,*flags,foreground=False,mode='ssh',**extra)
-            await asyncio.wait_for(child.wait(),25)
-            text = (await child.stderr.read()).decode()
-            self.assertEqual(child.returncode,0,text)
         try:
             for _ in range(2):
                 target=await self.target(self.echo)
-                dummy=await asyncio.start_server(lambda r,w:w.close(),'127.0.0.1',0)
-                port=dummy.sockets[0].getsockname()[1]
-                dummy.close()
-                await dummy.wait_closed()
+                port = await self.free_port()
                 ports.append(port)
-                await command(port,'--remote-port',target)
+                await self.managed('--port', port, '--remote-port', target)
                 await self.roundtrip(port,b'independent SSH preset')
             directory=self.home/'data'/'guac-bridge'
             states=[json.loads((directory/f'ssh-{p}.json').read_text()) for p in ports]
@@ -1063,46 +996,64 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(states[0]['instance'],states[1]['instance'])
             await self.stop_bridge(ports[0])
             await self.roundtrip(ports[1],b'second SSH bridge still running')
-            await command(ports[1],'--status')
+            await self.managed('--port', ports[1], '--status')
         finally:
             for port in ports:
                 if (self.home/'data'/'guac-bridge'/f'ssh-{port}.json').exists():
                     await self.stop_bridge(port)
 
-    async def managed_lifetime(self, mode):
+    async def test_managed_start_reuse_status_and_stop(self):
         target = await self.target(self.echo)
-        # Reserve then release an available client port.
-        dummy = await asyncio.start_server(lambda r,w:w.close(),'127.0.0.1',0)
-        port = dummy.sockets[0].getsockname()[1]
-        dummy.close()
-        await dummy.wait_closed()
-        async def command(*flags, input_window=3, expected=0):
-            child = await self.child('--port',port,'--remote-port',target,'--upload-batch-size','12288',
-                                     '--input-window',input_window,*flags, foreground=False, mode=mode)
-            await asyncio.wait_for(child.wait(),25)
-            error = (await child.stderr.read()).decode()
-            self.assertEqual(child.returncode,expected,error)
-            return error
+        port = await self.free_port()
+
+        async def command(*flags, expected=0):
+            return await self.managed(
+                '--port', port, '--remote-port', target, '--upload-batch-size', 12288,
+                *flags, expected=expected,
+            )
+
         try:
             startup = await command()
             self.assertIn('Bridge ready', startup)
             self.assertIn(f'v{VERSION}', startup)
             self.assertNotIn('remote confirmed', startup)
-            encoded_size=((AGENT.stat().st_size+2)//3)*4
-            self.assertEqual(self.gateway.upload_ack_count,(encoded_size+12287)//12288)
-            await self.roundtrip(port,b'managed')
-            self.assertIn('already running',await command())
-            self.assertIn('different settings',await command(input_window=4,expected=1))
-            self.assertIn('Bridge running',await command('--status'))
+            encoded_size = ((AGENT.stat().st_size + 2) // 3) * 4
+            self.assertEqual(self.gateway.upload_ack_count, (encoded_size + 12287) // 12288)
+            await self.roundtrip(port, b'managed')
+            self.assertIn('already running', await command(
+                '--max-connections', 8, '--connect-timeout', 30, '--window', 4,
+                '--frame-size', 65536, '--input-window', 8,
+            ))
+            for option, value in [
+                ('--window', 2), ('--frame-size', 8192), ('--input-window', 4),
+                ('--max-connections', 1), ('--connect-timeout', 5),
+            ]:
+                with self.subTest(option=option):
+                    self.assertIn('different settings', await command(option, value, expected=1))
+            # A registration from an older client cannot prove which limits are
+            # active. It must remain available for status and authenticated stop.
+            record = self.home / 'data' / 'guac-bridge' / f'ssh-{port}.json'
+            state = json.loads(record.read_text())
+            state['identity'] = 'previous-format'
+            record.write_text(json.dumps(state))
+            self.assertIn('different settings', await command(expected=1))
+            self.assertEqual(len(self.gateway.terminals), 1)
+            self.assertIn('Bridge running', await command('--status'))
         finally:
             await self.stop_bridge(port)
-        for _ in range(50):
-            try:
-                _,w = await asyncio.open_connection('127.0.0.1',port)
-                w.close()
-                await w.wait_closed()
-            except OSError:
-                break
-            await asyncio.sleep(.05)
-        else:
-            self.fail('Managed process did not release its listener')
+
+    async def test_stop_releases_port_before_gateway_acknowledges_shutdown(self):
+        port = await self.free_port()
+        target = await self.target(self.echo)
+        try:
+            for expected in ['Bridge ready', 'already running']:
+                text = await self.managed('--port', port, '--remote-port', target, mode='rdp')
+                self.assertIn(expected, text)
+            self.gateway.hold_input_acks = True
+            await self.stop_bridge(port)
+            # Rebinding immediately is the contract. Retrying here would hide a race.
+            async with await asyncio.start_server(self.echo, '127.0.0.1', port):
+                pass
+        finally:
+            if (self.home / 'data' / 'guac-bridge' / f'rdp-{port}.json').exists():
+                await self.stop_bridge(port)

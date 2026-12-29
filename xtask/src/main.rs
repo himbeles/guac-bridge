@@ -6,6 +6,7 @@ mod project;
 mod release;
 
 use anyhow::Result;
+use build::Client;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use project::Project;
 use std::path::PathBuf;
@@ -19,13 +20,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Task {
-    /// Build matching helpers, then the native client and console fixtures.
+    /// Build matching helpers, then the native CLI.
     Build(BuildOptions),
     /// Build the CLI and the native GPUI manager as sibling executables.
     Desktop(BuildOptions),
     /// Format-check, lint and unit-test the entire Rust workspace.
     Check(BuildOptions),
-    /// Build and run the existing real-PTY integration tests (Python + aiohttp).
+    /// Run Linux x86-64 PTY or Windows integration tests (Python + aiohttp).
     Integration {
         #[command(flatten)]
         build: BuildOptions,
@@ -89,10 +90,10 @@ fn main() -> Result<()> {
     let project = Project::load()?;
     match cli.command {
         Task::Build(options) => {
-            build::client(&project, &options, false)?;
+            build::client(&project, &options, Client::Cli)?;
         }
         Task::Desktop(options) => {
-            build::client(&project, &options, true)?;
+            build::client(&project, &options, Client::Desktop)?;
         }
         Task::Check(options) => {
             build::prepare(&project, &options)?;
@@ -103,7 +104,7 @@ fn main() -> Result<()> {
                 "--workspace",
                 "--all-targets",
                 "--features",
-                "guac-bridge/desktop",
+                "guac-bridge/desktop,guac-bridge/agent",
                 "--",
                 "-D",
                 "warnings",
@@ -113,7 +114,7 @@ fn main() -> Result<()> {
                 "--locked",
                 "--workspace",
                 "--features",
-                "guac-bridge/desktop",
+                "guac-bridge/desktop,guac-bridge/agent",
             ])?;
         }
         Task::Helper { os } => {
@@ -122,16 +123,13 @@ fn main() -> Result<()> {
         Task::Integration {
             build: options,
             suite,
-        } => {
-            build::client(&project, &options, cfg!(windows))?;
-            build::integration(&project, suite)?;
-        }
+        } => build::integration(&project, &options, suite)?,
         Task::Portable {
             wheel,
             build: options,
         } => {
             let binary = if wheel.is_none() {
-                Some(build::client(&project, &options, true)?)
+                Some(build::client(&project, &options, Client::Desktop)?)
             } else {
                 None
             };

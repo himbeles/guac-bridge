@@ -1,4 +1,3 @@
-use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{io::Write, time::Instant};
 struct ConsoleStdout<W> {
     _console: W,
@@ -84,35 +83,8 @@ fn main() {
     let bytes = guac_bridge::terminal_wire::osc_bytes("GBW1:", &payload);
     let encode_s = encode_start.elapsed().as_secs_f64();
     let start = Instant::now();
-    if flags.iter().any(|s| s == "--envelopes") {
-        guac_bridge::terminal_wire::write_output(&mut stdout, &bytes, true).unwrap();
-    } else if flags.iter().any(|s| s == "--pairs") {
-        let mut offset = 0;
-        let mut terminators = 0;
-        for (index, &byte) in bytes.iter().enumerate() {
-            if byte == 7 {
-                terminators += 1;
-                if terminators % 2 == 0 {
-                    stdout.write_all(&bytes[offset..=index]).unwrap();
-                    stdout.flush().unwrap();
-                    offset = index + 1;
-                }
-            }
-        }
-        assert_eq!(offset, bytes.len());
-    } else if flags.iter().any(|s| s == "--bulk") {
-        stdout.write_all(&bytes).unwrap();
-        stdout.flush().unwrap();
-    } else {
-        for part in payload.chunks(120) {
-            let frame = format!(
-                "\x1b]482202;2;GBW1:{}\x07\x1b]482203;\x07",
-                STANDARD.encode(part)
-            );
-            stdout.write_all(frame.as_bytes()).unwrap();
-        }
-        stdout.flush().unwrap();
-    }
+    let bulk = flags.iter().any(|s| s == "--bulk");
+    guac_bridge::terminal_wire::write_output(&mut stdout, &bytes, !bulk).unwrap();
     let seconds = start.elapsed().as_secs_f64();
     let stats = serde_json::json!({"payload_bytes": payload.len(), "wire_bytes": bytes.len(),
         "write_calls": stdout.writes, "flush_calls": stdout.flushes, "encode_s": encode_s,

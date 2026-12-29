@@ -51,14 +51,6 @@ pub(crate) fn helper(project: &Project, os: ServerOs) -> Result<PathBuf> {
     let staged = project.assets().join(name);
     fs::create_dir_all(project.assets())?;
     fs::copy(binary, &staged)?;
-    // Windows ConPTY tests need the standalone agent beside the host client.
-    if matches!(os, ServerOs::Windows) {
-        fs::create_dir_all(project.target.join("release"))?;
-        fs::copy(
-            &staged,
-            project.target.join("release/guac-bridge-agent.exe"),
-        )?;
-    }
     Ok(staged)
 }
 
@@ -84,7 +76,13 @@ pub(crate) fn prepare(project: &Project, options: &BuildOptions) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn client(project: &Project, options: &BuildOptions, desktop: bool) -> Result<PathBuf> {
+pub(crate) enum Client {
+    Cli,
+    Desktop,
+    ConsoleTests,
+}
+
+pub(crate) fn client(project: &Project, options: &BuildOptions, target: Client) -> Result<PathBuf> {
     prepare(project, options)?;
     let mut args = vec![
         "build",
@@ -95,78 +93,54 @@ pub(crate) fn client(project: &Project, options: &BuildOptions, desktop: bool) -
         "--bin",
         "guac-bridge",
     ];
-    args.push("--examples");
-    if desktop {
+    if matches!(target, Client::ConsoleTests) {
+        args.push("--examples");
+    }
+    if !matches!(target, Client::Cli) {
         args.extend(["--features", "desktop", "--bin", "guac-bridge-ui"]);
     }
-    let binary = project.artifact(&args, "guac-bridge")?;
-    if cfg!(windows) {
-        fs::copy(
-            project.assets().join(WINDOWS_HELPER),
-            binary.parent().unwrap().join("guac-bridge-agent.exe"),
-        )?;
-    }
-    Ok(binary)
+    project.artifact(&args, "guac-bridge")
 }
 
-pub(crate) fn integration(project: &Project, suite: Suite) -> Result<()> {
+pub(crate) fn integration(project: &Project, options: &BuildOptions, suite: Suite) -> Result<()> {
+    let console = matches!(suite, Suite::All | Suite::Console) && cfg!(windows);
+    ensure!(
+        !matches!(suite, Suite::Console) || cfg!(windows),
+        "Console integration requires Windows"
+    );
+    let target = if console {
+        Client::ConsoleTests
+    } else if cfg!(windows) {
+        Client::Desktop
+    } else {
+        ensure!(
+            cfg!(all(target_os = "linux", target_arch = "x86_64")),
+            "Native PTY tests run the Linux x86-64 helper. Use a Linux x86-64 test host or Windows for the Windows suite."
+        );
+        Client::Cli
+    };
+    client(project, options, target)?;
+
+    let discover = |folder: &str, pattern: &str| {
+        let mut command =
+            project.command(std::env::var_os("PYTHON").unwrap_or_else(|| "python".into()));
+        command.args([
+            "-m", "unittest", "discover", "-s", folder, "-p", pattern, "-v",
+        ]);
+        command
+    };
     if matches!(suite, Suite::All | Suite::Native) {
-        project.python(&[
-            "-m",
-            "unittest",
-            "discover",
-            "-s",
-            "tests/native",
-            "-p",
-            if cfg!(windows) {
-                "test_windows.py"
-            } else {
-                "test_native.py"
-            },
-            "-v",
-        ])?;
+        if cfg!(windows) {
+            run(&mut discover("tests/native", "test_windows.py"))?;
+        } else {
+            run(&mut discover("tests/native", "test_native.py"))?;
+            run(&mut discover("tests/native", "test_fortigate.py"))?;
+        }
     }
-    if matches!(suite, Suite::All | Suite::Native) && cfg!(unix) {
-        project.python(&[
-            "-m",
-            "unittest",
-            "discover",
-            "-s",
-            "tests/native",
-            "-p",
-            "test_fortigate.py",
-            "-v",
-        ])?;
-    }
-    if matches!(suite, Suite::All | Suite::Console) && cfg!(windows) {
+    if console {
         project.python(&["tests/windows/probe.py"])?;
-        project.python(&[
-            "-m",
-            "unittest",
-            "discover",
-            "-s",
-            "tests/windows",
-            "-p",
-            "test_*.py",
-            "-v",
-        ])?;
-        let python = std::env::var_os("PYTHON").unwrap_or_else(|| "python".into());
-        run(project
-            .command(python)
-            .env("GUAC_TEST_SHELL", "cmd.exe")
-            .args([
-                "-m",
-                "unittest",
-                "discover",
-                "-s",
-                "tests/windows",
-                "-p",
-                "test_bootstrap.py",
-                "-v",
-            ]))?;
-    }
-    if matches!(suite, Suite::Console) {
-        ensure!(cfg!(windows), "Console integration requires Windows");
+        run(discover("tests/windows", "test_*.py").env("GUAC_TEST_SHELL", "powershell.exe"))?;
+        run(discover("tests/windows", "test_bootstrap.py").env("GUAC_TEST_SHELL", "cmd.exe"))?;
     }
     Ok(())
 }

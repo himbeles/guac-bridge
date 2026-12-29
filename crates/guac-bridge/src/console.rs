@@ -105,7 +105,7 @@ impl UploadProgress {
             last_reported: 0,
         }
     }
-    pub(crate) fn update(&mut self, percent: usize, _confirmed: bool) {
+    pub(crate) fn update(&mut self, percent: usize) {
         if !self.enabled || COMPLETED.load(Ordering::Relaxed) {
             return;
         }

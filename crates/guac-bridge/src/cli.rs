@@ -241,7 +241,7 @@ pub(crate) fn run(arguments: impl IntoIterator<Item = OsString>) -> i32 {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let result = runtime.block_on(crate::client::serve(std::sync::Arc::new(args)));
+        let result = runtime.block_on(crate::client::serve(args));
         runtime.shutdown_timeout(Duration::from_millis(100));
         result
     })();

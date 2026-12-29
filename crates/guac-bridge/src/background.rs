@@ -44,11 +44,22 @@ struct State {
     instance: String,
     log: Option<PathBuf>,
 }
+// Windows Known Folders ignore a LOCALAPPDATA override. The Windows integration
+// harness also needs its own registration directory and desktop singletons.
+#[cfg(windows)]
+pub(crate) fn test_profile() -> Option<PathBuf> {
+    std::env::var_os("GUAC_BRIDGE_TEST_PROFILE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.file_name().is_some())
+}
+
 pub(crate) fn directory() -> Result<PathBuf> {
     let p = ProjectDirs::from("", "", "guac-bridge")
         .context("Cannot find user data directory")?
         .data_local_dir()
         .to_owned();
+    #[cfg(windows)]
+    let p = test_profile().map_or(p, |root| root.join("data"));
     fs::create_dir_all(&p)?;
     #[cfg(unix)]
     {
@@ -97,45 +108,53 @@ fn key(args: &BridgeOptions, port: u16) -> String {
 fn path(args: &BridgeOptions) -> Result<PathBuf> {
     Ok(directory()?.join(format!("{}.json", key(args, args.port()))))
 }
-fn identity(args: &BridgeOptions) -> String {
-    let mut data = serde_json::json!([
-        args.url,
-        args.connection_id,
-        args.data_source,
-        args.mode.as_str(),
-        args.port(),
-        args.remote_host,
-        args.remote_port(),
-        args.server_command,
-        args.server_os,
-        args.debug_log,
-        args.server_debug_log,
-        args.upload_batch_size,
-        args.window,
-        args.input_window,
-        "reliable-v1",
-        args.frame_size,
-        args.ca_file,
-        args.insecure
-    ]);
-    if args.gateway == crate::options::Gateway::Fortigate {
-        data.as_array_mut().unwrap().extend([
-            serde_json::json!(args.gateway),
-            serde_json::json!(args.server_host),
-            serde_json::json!(args.server_port),
-            serde_json::json!("output-reliable-v1"),
-        ]);
+// Keep the effective settings passed to a managed child and its reuse key in sync.
+// Credentials, startup-only flags and separately checked usernames do not belong here.
+fn transport_args(args: &BridgeOptions) -> Vec<String> {
+    let mut flags = Vec::new();
+    for (flag, value) in [
+        ("--host", args.host.to_string()),
+        ("--port", args.port().to_string()),
+        ("--remote-host", args.remote_host.clone()),
+        ("--remote-port", args.remote_port().to_string()),
+        ("--gateway", args.gateway.argument().into()),
+        ("--server-port", args.server_port.to_string()),
+        ("--server-os", args.server_os.clone()),
+        ("--upload-batch-size", args.upload_batch_size.to_string()),
+        ("--window", args.window.to_string()),
+        ("--input-window", args.input_window.to_string()),
+        ("--frame-size", args.frame_size.to_string()),
+        ("--connect-timeout", args.connect_timeout.to_string()),
+        ("--max-connections", args.max_connections.to_string()),
+    ] {
+        flags.extend([flag.into(), value]);
     }
-    if args.host != crate::options::default_host() {
-        data.as_array_mut()
-            .unwrap()
-            .push(serde_json::json!(["host", args.host]));
+    for (flag, value) in [
+        ("--server-host", &args.server_host),
+        ("--connection-id", &args.connection_id),
+        ("--data-source", &args.data_source),
+        ("--ca-file", &args.ca_file),
+        ("--server-command", &args.server_command),
+        ("--debug-log", &args.debug_log),
+        ("--server-debug-log", &args.server_debug_log),
+    ] {
+        if let Some(value) = value {
+            flags.extend([flag.into(), value.clone()]);
+        }
     }
     if args.reverse {
-        data.as_array_mut()
-            .unwrap()
-            .push(serde_json::json!(["reverse", true]));
+        flags.push("--reverse".into());
     }
+    if args.insecure {
+        flags.push("--insecure".into());
+    }
+    flags
+}
+
+fn identity(args: &BridgeOptions) -> String {
+    // Older registrations lack connection limits. They remain addressable by key
+    // for status and stop, but cannot prove they are safe to reuse.
+    let data = serde_json::json!(["reliable-v1", args.mode, args.url, transport_args(args)]);
     format!("{:x}", Sha256::digest(data.to_string().as_bytes()))
 }
 fn state(args: &BridgeOptions) -> Result<State> {
@@ -521,6 +540,10 @@ fn single_line(value: &str) -> String {
         .collect()
 }
 pub fn bridges() -> Result<Vec<Bridge>> {
+    inspect_bridges(|_| true)
+}
+
+fn inspect_bridges(matches: impl Fn(&State) -> bool) -> Result<Vec<Bridge>> {
     let mut result = Vec::new();
     for entry in fs::read_dir(directory()?)? {
         let path = entry?.path();
@@ -560,6 +583,9 @@ pub fn bridges() -> Result<Vec<Bridge>> {
                     registration_key(&state.mode, state.host, state.port)
                 }
         {
+            continue;
+        }
+        if !matches(&state) {
             continue;
         }
         let usage = exchange(&state, "inspect")
@@ -640,24 +666,19 @@ pub(crate) fn stop(
     remote_port: Option<u16>,
     remote_host: Option<String>,
 ) -> Result<()> {
-    let selected: Vec<_> = bridges()?
-        .into_iter()
-        .filter(|bridge| {
-            if let Some(remote_port) = remote_port {
-                bridge.state.reverse
-                    && bridge.state.remote_port == remote_port
-                    && remote_host.as_ref().is_none_or(|host| {
-                        bridge.state.target == crate::options::endpoint(host, remote_port)
-                    })
-            } else if let Some(port) = port {
-                !bridge.state.reverse
-                    && bridge.state.port == port
-                    && host.is_none_or(|host| bridge.state.host == host)
-            } else {
-                true
-            }
-        })
-        .collect();
+    let selected = inspect_bridges(|state| {
+        if let Some(remote_port) = remote_port {
+            state.reverse
+                && state.remote_port == remote_port
+                && remote_host
+                    .as_ref()
+                    .is_none_or(|host| state.target == crate::options::endpoint(host, remote_port))
+        } else if let Some(port) = port {
+            !state.reverse && state.port == port && host.is_none_or(|host| state.host == host)
+        } else {
+            true
+        }
+    })?;
     let running = selected.iter().filter(|bridge| bridge.online).count();
     stop_registered(selected)?;
     let message = if let Some(remote_port) = remote_port {

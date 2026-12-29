@@ -4,17 +4,11 @@ use std::{
     process::Command,
 };
 
-fn build_agent(manifest: &Path, out: &Path) -> PathBuf {
-    // cargo install --git works on Windows and Linux without Python or a Linux C compiler.
-    // Use an independent target directory to avoid nesting Cargo's build-directory lock.
-    let status=Command::new("rustup").args(["target","add","x86_64-unknown-linux-musl"])
-        .status().expect("A source build without a bundled helper requires rustup; install the Linux x86-64 musl Rust target, or set GUAC_BRIDGE_AGENT");
-    assert!(
-        status.success(),
-        "Cannot install the Linux musl Rust target; set GUAC_BRIDGE_AGENT to a prepared static Linux x86-64 helper"
-    );
-    let target = out.join("agent-build");
-    let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+// Keep nested Cargo builds outside the parent build-directory lock. Host
+// feature flags and linker settings must not leak into the standalone helper.
+fn agent_build(manifest: &Path, target: &Path, triple: &str) -> Command {
+    let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    cargo
         .args([
             "build",
             "--locked",
@@ -25,20 +19,35 @@ fn build_agent(manifest: &Path, out: &Path) -> PathBuf {
             "--bin",
             "guac-bridge-agent",
             "--target",
-            "x86_64-unknown-linux-musl",
+            triple,
             "--manifest-path",
         ])
         .arg(manifest.join("Cargo.toml"))
         .arg("--target-dir")
-        .arg(&target)
+        .arg(target)
+        .env_remove("CARGO_FEATURE_CLIENT")
+        .env_remove("CARGO_FEATURE_DEFAULT")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("RUSTFLAGS");
+    cargo
+}
+
+fn build_agent(manifest: &Path, out: &Path) -> PathBuf {
+    // cargo install --git works on Windows and Linux without Python or a Linux C compiler.
+    let status = Command::new("rustup")
+        .args(["target", "add", "x86_64-unknown-linux-musl"])
+        .status()
+        .expect("A source build without a bundled helper requires rustup or GUAC_BRIDGE_AGENT");
+    assert!(
+        status.success(),
+        "Cannot install the Linux musl Rust target; set GUAC_BRIDGE_AGENT to a prepared static Linux x86-64 helper"
+    );
+    let target = out.join("agent-build");
+    let status = agent_build(manifest, &target, "x86_64-unknown-linux-musl")
         .args([
             "--config",
             "target.x86_64-unknown-linux-musl.linker=\"rust-lld\"",
         ])
-        .env_remove("CARGO_FEATURE_CLIENT")
-        .env_remove("CARGO_FEATURE_DEFAULT")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("RUSTFLAGS")
         .status()
         .expect("Cannot compile bundled helper");
     assert!(
@@ -49,26 +58,7 @@ fn build_agent(manifest: &Path, out: &Path) -> PathBuf {
 }
 fn build_windows_agent(manifest: &Path, out: &Path) -> PathBuf {
     let target = out.join("windows-agent-build");
-    let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .args([
-            "build",
-            "--locked",
-            "--release",
-            "--no-default-features",
-            "--features",
-            "agent",
-            "--bin",
-            "guac-bridge-agent",
-            "--target",
-            "x86_64-pc-windows-msvc",
-            "--manifest-path",
-        ])
-        .arg(manifest.join("Cargo.toml"))
-        .arg("--target-dir")
-        .arg(&target)
-        .env_remove("CARGO_FEATURE_CLIENT")
-        .env_remove("CARGO_FEATURE_DEFAULT")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+    let status = agent_build(manifest, &target, "x86_64-pc-windows-msvc")
         .env("RUSTFLAGS", "-C target-feature=+crt-static")
         .status()
         .expect("Cannot compile Windows helper");

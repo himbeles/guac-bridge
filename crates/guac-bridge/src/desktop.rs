@@ -12,6 +12,20 @@ pub use crate::{
 
 pub const TITLE: &str = "Guac Bridge — running bridges";
 
+pub(crate) fn window_name(name: &str) -> String {
+    #[cfg(windows)]
+    if let Some(profile) = background::test_profile()
+        && let Some(id) = profile.file_name()
+    {
+        return format!("{name} [{}]", id.to_string_lossy());
+    }
+    name.to_owned()
+}
+
+pub fn title() -> String {
+    window_name(TITLE)
+}
+
 #[cfg(unix)]
 pub use crate::tray::unix::{ManagerHost, ManagerRequest};
 

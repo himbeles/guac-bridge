@@ -56,9 +56,13 @@ On 2026-11-05, local 32 MiB downloads reached 38.6–44.8 MiB/s across windows 4
 and 3.48 MiB/s with window 16. Four full 64 KiB frames provide 256 KiB in flight,
 so a high-latency connection can be credit-limited even with low CPU use.
 
-The real ConPTY probe also reports console write time, encoding time, write/flush
-counts and byte-verified throughput. For 4 MiB of mixed binary input on Windows
-Server 2022 and the current Windows runner, respectively:
+On Windows, `cargo xtask integration --suite console` runs the ConPTY probe with
+the production writer and verifies every byte through both the console handle
+and stdout. To run the historical bulk comparison as well, use
+`python tests/windows/probe.py --bulk` after building the console fixtures.
+
+The probe reports console write time, encoding time, write and flush counts,
+and throughput. These measurements used 4 MiB of mixed binary input.
 
 | Output path | Write calls / flushes | Server 2022 MiB/s | Current Windows MiB/s |
 | --- | ---: | ---: | ---: |

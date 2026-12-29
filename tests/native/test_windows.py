@@ -10,34 +10,16 @@ import struct
 import unittest
 import tomllib
 from aiohttp import web
+from guacamole_fixture import instruction, parse
+from windows_profile import windows_profile
 
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def instruction(*args):
-    return ','.join(f'{len(a)}.{a}' for a in args) + ';'
-
-
-def parse(text):
-    pos = 0
-    while pos < len(text):
-        args = []
-        while True:
-            dot = text.index('.', pos)
-            n = int(text[pos:dot])
-            pos = dot + 1
-            args.append(text[pos:pos+n])
-            pos += n
-            sep = text[pos]
-            pos += 1
-            if sep == ';':
-                break
-        yield args
 
 
 @unittest.skipUnless(os.name == 'nt', 'Windows native process management')
 class WindowsManagementTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.profile = self.enterContext(windows_profile())
         self.sockets = []
         self.children = []
         self.commands = 0
@@ -132,10 +114,8 @@ class WindowsManagementTests(unittest.IsolatedAsyncioTestCase):
             output,error = await asyncio.wait_for(process.communicate(),30)
         except TimeoutError:
             details = [f'parent return code: {process.returncode}; bootstrap commands: {self.commands}']
-            root = Path(os.environ['LOCALAPPDATA'])/'guac-bridge'
-            if root.exists():
-                for log in root.rglob('*.log'):
-                    details.append(str(log)+':\n'+log.read_text(encoding='utf-8',errors='replace'))
+            for log in self.profile.glob('data/*.log'):
+                details.append(str(log)+':\n'+log.read_text(encoding='utf-8',errors='replace'))
             self.fail('Windows startup timed out: '+'\n'.join(details))
         self.assertEqual(process.returncode,0,error.decode())
         return error.decode()

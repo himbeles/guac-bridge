@@ -1,8 +1,8 @@
 #ifndef Version
   #error "Pass /DVersion from cargo xtask installer"
 #endif
-#ifndef PayloadDir
-  #error "Pass /DPayloadDir from cargo xtask installer"
+#ifndef BinaryDir
+  #error "Pass /DBinaryDir from cargo xtask installer"
 #endif
 [Setup]
 AppId={{66D9F158-5DF1-4B18-86C8-D10FE58B312E}
@@ -39,8 +39,10 @@ InfoBeforeFile=runtime-info.txt
 Name: "addtopath"; Description: "Add Guac Bridge to my user PATH"; Flags: checkedonce
 
 [Files]
-Source: "..\\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\crates\guac-bridge\assets\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinaryDir}\guac-bridge.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinaryDir}\guac-bridge-ui.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Guac Bridge Manager"; Filename: "{app}\guac-bridge.exe"; Parameters: "tray"

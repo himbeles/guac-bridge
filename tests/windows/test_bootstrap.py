@@ -1,6 +1,6 @@
 """Native client -> simulated Guacamole -> real Windows ConPTY -> TCP target."""
 
-import asyncio, base64, contextlib, hashlib, json, os, re, sys, tempfile, unittest
+import asyncio, base64, contextlib, hashlib, json, os, re, sys, unittest
 from pathlib import Path
 from aiohttp import web
 from conpty import Terminal as Console
@@ -8,27 +8,9 @@ from conpty import Terminal as Console
 ROOT = Path(__file__).resolve().parents[2]
 
 
-# Reuse only platform independent Guacamole framing, without importing POSIX PTY code.
-def instruction(*values):
-    return ",".join(f"{len(v)}.{v}" for v in values) + ";"
-
-
-def parse(text):
-    pos = 0
-    while pos < len(text):
-        values = []
-        while True:
-            dot = text.index(".", pos)
-            size = int(text[pos:dot])
-            pos = dot + 1
-            values.append(text[pos : pos + size])
-            pos += size
-            sep = text[pos]
-            pos += 1
-            if sep == ";":
-                break
-            assert sep == ","
-        yield values
+sys.path.insert(0, str(ROOT / "tests/native"))
+from guacamole_fixture import instruction, parse
+from windows_profile import windows_profile
 
 
 PATTERN = re.compile(rb"\x1b\]482202;2;((?:GBWB|GBW1):[A-Za-z0-9+/=]+)(?:\x07|\x1b\\)")
@@ -37,7 +19,6 @@ PATTERN = re.compile(rb"\x1b\]482202;2;((?:GBWB|GBW1):[A-Za-z0-9+/=]+)(?:\x07|\x
 class Gateway:
     def __init__(self):
         self.terminals = []
-        self.tasks = []
         self.inputs = []
 
     async def start(self):
@@ -71,9 +52,9 @@ class Gateway:
             stream = 0
             await ws.send_str(instruction("sync", "123"))
             while not ws.closed:
-                data = bytes(t.data)
-                buf += data[pos:]
-                pos = len(data)
+                data = t.data[pos:]
+                buf += data
+                pos += len(data)
                 while match := PATTERN.search(buf):
                     stream += 1
                     buf = buf[match.end() :]
@@ -88,7 +69,6 @@ class Gateway:
                 await asyncio.sleep(0.002)
 
         task = asyncio.create_task(output())
-        self.tasks.append(task)
         try:
             async for msg in ws:
                 for op, *values in parse(msg.data):
@@ -111,6 +91,9 @@ class Gateway:
 
 
 class BootstrapTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.profile = self.enterContext(windows_profile())
+
     async def test_reverse_listener_and_local_service_through_windows_console(self):
         gateway=Gateway();url=await gateway.start()
         children=[]
@@ -159,7 +142,7 @@ class BootstrapTests(unittest.IsolatedAsyncioTestCase):
         gateway = Gateway()
         url = await gateway.start()
         children = []
-        log = Path(self.enterContext(tempfile.TemporaryDirectory())) / (
+        log = self.profile / (
             "日志's $log`" + "x" * 100 + ".log"
         )
 
@@ -173,12 +156,11 @@ class BootstrapTests(unittest.IsolatedAsyncioTestCase):
         target = await asyncio.start_server(echo, "127.0.0.1", 0)
         helper = ROOT / "crates/guac-bridge/assets/guac-bridge-agent-windows-x86_64.exe"
         cache = (
-            Path(os.environ["LOCALAPPDATA"])
+            self.profile
             / "guac-bridge/helpers"
             / (hashlib.sha256(helper.read_bytes()).hexdigest() + ".exe")
         )
-        if cache.exists():
-            cache.unlink()
+        self.assertFalse(cache.exists())
 
         async def bridge(mode, port):
             child = await asyncio.create_subprocess_exec(
@@ -259,13 +241,15 @@ class BootstrapTests(unittest.IsolatedAsyncioTestCase):
                 await finish(c)
             self.assertLess(len(gateway.inputs[1]), len(gateway.inputs[0]))
 
+            first_received = asyncio.Event()
+
             async def http(r, w):
                 await r.readuntil(b"\r\n\r\n")
                 w.write(
                     b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: one\n\n"
                 )
                 await w.drain()
-                await asyncio.sleep(0.05)
+                await asyncio.wait_for(first_received.wait(), 15)
                 w.write(b"data: [DONE]\n\n")
                 await w.drain()
                 w.close()
@@ -287,6 +271,7 @@ class BootstrapTests(unittest.IsolatedAsyncioTestCase):
                             ),
                             b"data: one\n\n",
                         )
+                        first_received.set()
                         self.assertEqual(
                             await asyncio.wait_for(
                                 response.content.readuntil(b"\n\n"), 10

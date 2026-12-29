@@ -59,7 +59,7 @@ jobs:
         run: |
           cargo xtask helper windows
           New-Item -ItemType Directory -Force agent
-          Copy-Item target/release/guac-bridge-agent.exe agent/guac-bridge-agent-windows-x86_64.exe
+          Copy-Item crates/guac-bridge/assets/guac-bridge-agent-windows-x86_64.exe agent/
           Copy-Item LICENSE, crates/guac-bridge/assets/THIRD-PARTY-NOTICES.txt agent/
           python scripts/check_license_packages.py --helper agent/guac-bridge-agent-windows-x86_64.exe
       - uses: actions/upload-artifact@v7
@@ -129,15 +129,10 @@ jobs:
       - name: Check workspace and native credential store
         env: {GUAC_TEST_NATIVE_KEYRING: "1"}
         run: cargo xtask check --prepared
-      - run: cargo xtask integration --prepared --suite native
-      - run: python tests/windows/probe.py
-      - run: python -m unittest discover -s tests/windows -p 'test_*.py' -v
+      - run: cargo xtask integration --prepared
       - uses: actions/upload-artifact@v7
         if: always()
-        with: {name: "manager-preview-${{ runner.os }}-publish", path: manager-preview.png, if-no-files-found: ignore}
-      - name: Test Windows server from cmd shell
-        env: {GUAC_TEST_SHELL: cmd.exe}
-        run: python -m unittest discover -s tests/windows -p test_bootstrap.py -v
+        with: {name: manager-preview-windows-latest, path: manager-preview.png, if-no-files-found: ignore}
       - run: cargo xtask python --prepared
       - name: Install and test the uv CLI
         shell: pwsh
@@ -156,9 +151,33 @@ jobs:
           & "$env:UV_TOOL_DIR/guac-bridge/Scripts/python.exe" -m guac_bridge --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo xtask portable --wheel $wheel
-      - run: python scripts/check_license_packages.py dist
+      - run: python scripts/check_license_packages.py --staged-helpers dist
       - uses: actions/upload-artifact@v7
         with: {name: windows-distributions, path: dist/, if-no-files-found: error}
+
+  console-2022:
+    name: Windows Server 2022 console
+    needs: [agent, windows-agent]
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: {key: console-2022}
+      - uses: actions/download-artifact@v8
+        with: {name: linux-agent, path: crates/guac-bridge/assets}
+      - uses: actions/download-artifact@v8
+        with: {name: windows-agent, path: crates/guac-bridge/assets}
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.12"}
+      - run: python -m pip install aiohttp
+      - run: cargo test --locked --workspace
+      - run: cargo xtask integration --prepared --suite console
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: {name: manager-preview-windows-2022, path: manager-preview.png, if-no-files-found: ignore}
 
   bundled-installer:
     name: Windows installer with GPUI manager
@@ -244,7 +263,7 @@ jobs:
         run: |
           tar -tzf dist/guac_bridge-*.tar.gz | grep 'assets/guac-bridge-agent-linux-x86_64'
           tar -tzf dist/guac_bridge-*.tar.gz | grep 'assets/guac-bridge-agent-windows-x86_64.exe'
-      - run: python scripts/check_license_packages.py dist
+      - run: python scripts/check_license_packages.py --staged-helpers dist
       - uses: actions/upload-artifact@v7
         with: {name: linux-distributions, path: dist/, if-no-files-found: error}
 
@@ -290,13 +309,13 @@ jobs:
           "$RUNNER_TEMP/portable/guac-bridge" --version
           "$RUNNER_TEMP/portable/guac-bridge" tcp --help
           file "$RUNNER_TEMP/portable/guac-bridge" | grep 'Mach-O'
-      - run: python scripts/check_license_packages.py dist
+      - run: python scripts/check_license_packages.py --staged-helpers dist
       - uses: actions/upload-artifact@v7
         with: {name: macos-aarch64-distributions, path: dist/, if-no-files-found: error}
 
   prepare-release:
     name: Verify release artifacts and prepare checksums
-    needs: [test-linux, windows, cargo-windows, linux-distribution, macos, bundled-installer]
+    needs: [test-linux, windows, console-2022, cargo-windows, linux-distribution, macos, bundled-installer]
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' && (

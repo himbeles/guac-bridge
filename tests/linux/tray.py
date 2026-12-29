@@ -30,17 +30,27 @@ class Watcher(dbus.service.Object):
 
 async def wait_for(predicate, message):
     context = GLib.MainContext.default()
+    last_error = None
     for _ in range(300):
         while context.pending():
             context.iteration(False)
-        if predicate():
-            return
+        try:
+            if predicate():
+                return
+        except subprocess.CalledProcessError as error:
+            # A window can disappear between XQueryTree and XGetGeometry.
+            # Only a successful subsequent query can prove it closed.
+            if error.cmd[0] != 'xwininfo' or not any(
+                code in error.output for code in (b'Bad Window', b'Bad Drawable')
+            ):
+                raise
+            last_error = error
         await asyncio.sleep(.1)
-    raise AssertionError(message)
+    raise AssertionError(message) from last_error
 
 
 def windows():
-    tree = subprocess.check_output(['xwininfo', '-root', '-tree'])
+    tree = subprocess.check_output(['xwininfo', '-root', '-tree'], stderr=subprocess.STDOUT)
     return tree.count(b'Guac Bridge ')
 
 

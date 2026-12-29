@@ -161,12 +161,7 @@ impl InputDecoder {
                     self.armor_discard = true;
                     continue;
                 }
-                ensure!(valid, "Invalid Windows input encoding");
                 self.line.push(byte);
-                ensure!(
-                    self.line.len() <= limit,
-                    "Windows input frame exceeds limit"
-                );
             }
         }
         Ok(frames)

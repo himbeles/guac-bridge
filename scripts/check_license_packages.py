@@ -8,6 +8,7 @@ import tarfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+ASSETS = ROOT / 'crates/guac-bridge/assets'
 # Use decimal MB to leave headroom under PyPI's default 100 MiB file limit.
 PYPI_MAX_BYTES = 100_000_000
 # Maturin adds these alongside the Linux desktop executables. Keep in sync
@@ -17,11 +18,11 @@ LINUX_LIBRARIES = {
 }
 EXPECTED = {
     'LICENSE': (ROOT / 'LICENSE').read_bytes(),
-    'THIRD-PARTY-NOTICES.txt': (ROOT / 'crates/guac-bridge/assets/THIRD-PARTY-NOTICES.txt').read_bytes(),
+    'THIRD-PARTY-NOTICES.txt': (ASSETS / 'THIRD-PARTY-NOTICES.txt').read_bytes(),
 }
 
 
-def check_wheel(archive, path):
+def check_wheel(archive, path, helpers):
     names = archive.namelist()
     for name in names:
         if name.startswith('guac_bridge.libs/') and not name.endswith('/'):
@@ -37,15 +38,21 @@ def check_wheel(archive, path):
         # Maturin uses Python launchers for auditwheel-repaired Linux binaries.
         real = 'guac_bridge.scripts/' + executable
         native = real if real in names else scripts[0]
-        with archive.open(native) as file:
-            if file.read(2) == b'#!':
-                raise ValueError(f'{path.name}: missing native {executable}')
+        binary = archive.read(native)
+        if binary.startswith(b'#!'):
+            raise ValueError(f'{path.name}: missing native {executable}')
+        for helper in helpers:
+            copies = binary.count(helper.read_bytes())
+            expected = 1 if command == 'guac-bridge' else 0
+            if copies != expected:
+                raise ValueError(f'{path.name}: {executable} contains {copies} copies of '
+                                 f'{helper.name}, expected {expected}')
         print(f'{executable}: {archive.getinfo(native).compress_size:,} compressed bytes')
     if any(Path(name).name.startswith('guac-bridge-agent') for name in names):
         raise ValueError(f'{path.name}: duplicate helper payload')
 
 
-def check(path):
+def check(path, helpers=()):
     if path.suffix == '.whl' or path.name.startswith('guac_bridge-') and path.name.endswith('.tar.gz'):
         size = path.stat().st_size
         print(f'{path.name}: {size:,} bytes (budget {PYPI_MAX_BYTES:,})')
@@ -54,7 +61,7 @@ def check(path):
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
             if path.suffix == '.whl':
-                check_wheel(archive, path)
+                check_wheel(archive, path, helpers)
             files = {name: archive.read(name) for name in archive.namelist()
                      if Path(name).name in EXPECTED or name.endswith('.dist-info/METADATA')}
     else:
@@ -80,7 +87,7 @@ def check(path):
 
 def check_helper(path):
     binary = path.read_bytes()
-    compressed = (ROOT / 'crates/guac-bridge/assets/THIRD-PARTY-NOTICES.txt.gz').read_bytes()
+    compressed = (ASSETS / 'THIRD-PARTY-NOTICES.txt.gz').read_bytes()
     if compressed in binary or b'THIRD-PARTY SOFTWARE NOTICES' in binary:
         raise ValueError(f'{path.name}: helper must exclude the embedded license report')
     print(f'{path.name}: helper excludes the embedded license report')
@@ -90,6 +97,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('archives', nargs='*')
     parser.add_argument('--helper', action='append', type=Path, default=[])
+    parser.add_argument('--staged-helpers', action='store_true',
+                        help='Verify each staged helper is embedded only once, in the wheel CLI')
     args = parser.parse_args()
     for helper in args.helper:
         check_helper(helper)
@@ -102,8 +111,10 @@ def main():
             paths.append(path)
     if not paths and not args.helper:
         raise SystemExit('No distribution archives to check')
+    helpers = [ASSETS / 'guac-bridge-agent-linux-x86_64',
+               ASSETS / 'guac-bridge-agent-windows-x86_64.exe'] if args.staged_helpers else []
     for path in sorted(paths):
-        check(path)
+        check(path, helpers)
 
 
 if __name__ == '__main__':

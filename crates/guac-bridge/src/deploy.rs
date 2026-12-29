@@ -6,11 +6,13 @@ use sha2::{Digest, Sha256};
 pub(crate) const UPLOAD_CHUNK: usize = 24576;
 // Keep each Guacamole input blob below typical PTY input-buffer capacity.
 pub(crate) const UPLOAD_INPUT_CHUNK: usize = 1024;
-pub(crate) const AGENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/agent"));
-pub(crate) fn digest() -> String {
+// Store each executable once, even when the lookup is inlined in another crate.
+static AGENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/agent"));
+static WINDOWS_AGENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/agent-windows"));
+
+fn digest() -> String {
     format!("{:x}", Sha256::digest(AGENT))
 }
-pub(crate) const WINDOWS_AGENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/agent-windows"));
 pub(crate) fn agent(args: &BridgeOptions) -> Result<&'static [u8]> {
     if args.server_os == "windows" {
         ensure!(
@@ -22,26 +24,38 @@ pub(crate) fn agent(args: &BridgeOptions) -> Result<&'static [u8]> {
         Ok(AGENT)
     }
 }
-pub(crate) fn encoded_agent(args: &BridgeOptions) -> Result<Vec<u8>> {
-    Ok(STANDARD.encode(agent(args)?).into_bytes())
+pub(crate) fn encoded_len(bytes: &[u8]) -> usize {
+    bytes.len().div_ceil(3) * 4
+}
+
+// Each full block must end on a Base64 boundary. Only the final block can
+// contain padding, so the Windows console also receives one continuous stream.
+pub(crate) fn upload_blocks(bytes: &[u8], block: usize) -> impl Iterator<Item = Vec<u8>> {
+    debug_assert!(block.is_multiple_of(4));
+    bytes
+        .chunks(block / 4 * 3)
+        .map(|part| STANDARD.encode(part).into_bytes())
 }
 
 /// Wait for raw/no-echo mode before sending a long command or upload.
 /// Replace the interactive shell so readline cannot re-enable echo for the script.
 pub(crate) fn prepare(args: &BridgeOptions, nonce: &str) -> Result<Vec<u8>> {
     if args.server_os == "windows" {
-        return windows_command(args, nonce);
+        let bytes = if args.server_command.is_some() {
+            &[][..]
+        } else {
+            agent(args)?
+        };
+        return powershell_command(&windows_script(args, nonce, bytes));
     }
     Ok(format!(r"stty raw -echo || exit; printf '\033]482202;2;BOOT\007{nonce}:PREPARED\n\033]482203;\007'; exec /bin/sh -s
 ").into_bytes())
 }
-pub(crate) fn command(args: &BridgeOptions, nonce: &str) -> Result<Vec<u8>> {
-    if args.server_os == "windows" {
-        return Ok(Vec::new());
-    }
+
+fn helper_options(args: &BridgeOptions, quote: fn(&str) -> String) -> String {
     let mut options = format!(
-        "--stdio --remote-host {} --remote-port {} --connect-timeout {} --max-connections {} --window {} --frame-size {}",
-        shell_quote(&args.remote_host),
+        "--remote-host {} --remote-port {} --connect-timeout {} --max-connections {} --window {} --frame-size {}",
+        quote(&args.remote_host),
         args.remote_port(),
         args.connect_timeout,
         args.max_connections,
@@ -54,9 +68,17 @@ pub(crate) fn command(args: &BridgeOptions, nonce: &str) -> Result<Vec<u8>> {
     if args.benchmark_control {
         options.push_str(" --benchmark-control");
     }
-    if let Some(path) = &args.server_debug_log {
-        options.push_str(&format!(" --debug-log {}", shell_quote(path)));
+    if args.server_os == "windows" && args.gateway == crate::options::Gateway::Fortigate {
+        options.push_str(" --reliable-output");
     }
+    if let Some(path) = &args.server_debug_log {
+        options.push_str(&format!(" --debug-log {}", quote(path)));
+    }
+    options
+}
+
+pub(crate) fn linux_command(args: &BridgeOptions, nonce: &str) -> Result<Vec<u8>> {
+    let options = format!("--stdio {}", helper_options(args, shell_quote));
     let command = if let Some(path) = &args.server_command {
         let path = if let Some(tail) = path.strip_prefix("~/") {
             format!("\"$HOME\"/{}", shell_quote(tail))
@@ -66,7 +88,7 @@ pub(crate) fn command(args: &BridgeOptions, nonce: &str) -> Result<Vec<u8>> {
         format!("exec {path} {options}; exit\n")
     } else {
         let hash = digest();
-        let n = AGENT.len().div_ceil(3) * 4;
+        let n = encoded_len(AGENT);
         let chunk = args.upload_batch_size;
         // One shell command. All incoming payload bytes are consumed by head before exec.
         // A failure exits the login shell, so later upload bytes cannot become shell commands.
@@ -85,38 +107,13 @@ pub(crate) fn command(args: &BridgeOptions, nonce: &str) -> Result<Vec<u8>> {
 fn powershell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
-fn windows_command(args: &BridgeOptions, nonce: &str) -> Result<Vec<u8>> {
-    let bytes = if args.server_command.is_some() {
-        &[][..]
-    } else {
-        agent(args)?
-    };
+fn windows_script(args: &BridgeOptions, nonce: &str, bytes: &[u8]) -> String {
     let hash = format!("{:x}", Sha256::digest(bytes));
-    let mut options = format!(
-        "--remote-host {} --remote-port {} --connect-timeout {} --max-connections {} --window {} --frame-size {}",
-        powershell_quote(&args.remote_host),
-        args.remote_port(),
-        args.connect_timeout,
-        args.max_connections,
-        args.window,
-        args.frame_size
-    );
-    if args.reverse {
-        options.push_str(" --reverse");
-    }
-    if args.benchmark_control {
-        options.push_str(" --benchmark-control");
-    }
-    if args.gateway == crate::options::Gateway::Fortigate {
-        options.push_str(" --reliable-output");
-    }
-    if let Some(path) = &args.server_debug_log {
-        options.push_str(&format!(" --debug-log {}", powershell_quote(path)));
-    }
-    let script = include_str!("windows_bootstrap.ps1")
+    let options = helper_options(args, powershell_quote);
+    include_str!("windows_bootstrap.ps1")
         .replace("@NONCE@", nonce)
         .replace("@HASH@", &hash)
-        .replace("@COUNT@", &(bytes.len().div_ceil(3) * 4).to_string())
+        .replace("@COUNT@", &encoded_len(bytes).to_string())
         .replace(
             "@MANUAL@",
             &args
@@ -125,8 +122,7 @@ fn windows_command(args: &BridgeOptions, nonce: &str) -> Result<Vec<u8>> {
                 .map(powershell_quote)
                 .unwrap_or_else(|| "$null".into()),
         )
-        .replace("@OPTIONS@", &options);
-    powershell_command(&script)
+        .replace("@OPTIONS@", &options)
 }
 
 fn powershell_command(script: &str) -> Result<Vec<u8>> {
@@ -150,48 +146,36 @@ fn powershell_command(script: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn windows_args() -> BridgeOptions {
+        crate::cli::desktop_options(&[
+            "ssh".into(),
+            "https://example.invalid/#/client/test".into(),
+            "--server-os".into(),
+            "windows".into(),
+        ])
+        .unwrap()
+    }
+
     #[test]
     fn windows_bootstrap_is_encoded_and_bounded() {
-        use clap::Parser;
-        #[derive(Parser)]
-        struct TestArgs {
-            #[command(flatten)]
-            args: BridgeOptions,
-        }
-        let args = TestArgs::parse_from([
-            "test",
-            "https://example.invalid/#/client/test",
-            "--server-os",
-            "windows",
-        ]);
-        // Command length depends on the helper hash, never its file size.
-        let script=include_str!("windows_bootstrap.ps1")
-            .replace("@NONCE@", &"a".repeat(32)).replace("@HASH@", &"b".repeat(64))
-            .replace("@COUNT@", "99999999").replace("@MANUAL@", "$null")
-            .replace("@OPTIONS@", "--remote-host '127.0.0.1' --remote-port 22 --connect-timeout 30 --max-connections 8 --window 32 --frame-size 65536");
+        let script = windows_script(&windows_args(), &"a".repeat(32), AGENT);
+        assert!(script.contains("--remote-port 22"));
+        assert!(!script.contains("--reliable-output"));
         let lf = script.replace("\r\n", "\n");
         let crlf = lf.replace('\n', "\r\n");
         let command = powershell_command(&lf).unwrap();
         assert!(command.len() < 5000);
         assert_eq!(command, powershell_command(&crlf).unwrap());
-        assert_eq!(args.args.server_os, "windows");
-        assert_eq!(powershell_quote("a'b"), "'a''b'");
     }
     #[test]
     fn windows_bootstrap_preserves_long_unicode_paths_without_shell_interpolation() {
-        let options = format!(
-            "--reliable-output --debug-log {}",
-            powershell_quote(&format!(
-                "C:\\Users\\测试\\{}\\server's $log`😀.log",
-                "logs".repeat(60)
-            ))
-        );
-        let script = include_str!("windows_bootstrap.ps1")
-            .replace("@NONCE@", &"a".repeat(32))
-            .replace("@HASH@", &"b".repeat(64))
-            .replace("@COUNT@", "99999999")
-            .replace("@MANUAL@", "$null")
-            .replace("@OPTIONS@", &options);
+        let mut args = windows_args();
+        args.gateway = crate::options::Gateway::Fortigate;
+        args.server_debug_log = Some(format!(
+            "C:\\Users\\测试\\{}\\server's $log`😀.log",
+            "logs".repeat(60)
+        ));
+        let script = windows_script(&args, &"a".repeat(32), b"helper");
         let command = String::from_utf8(powershell_command(&script).unwrap()).unwrap();
         assert!(command.is_ascii());
         assert!(command.len() < 6000);
@@ -203,31 +187,26 @@ mod tests {
             .next()
             .unwrap();
         let decoded = String::from_utf8(STANDARD.decode(payload).unwrap()).unwrap();
-        assert!(decoded.contains(&options));
+        assert!(decoded.contains("--reliable-output --debug-log 'C:"));
+        assert!(decoded.contains("server''s $log`😀.log'"));
         assert!(command.ends_with("\"\r"));
         assert!(!command.contains("$log"));
         assert!(powershell_command(&"x".repeat(6000)).is_err());
     }
     #[test]
     fn chunked_upload_can_decode_each_block_independently() {
-        assert_eq!(UPLOAD_CHUNK % 4, 0);
-        for size in [
-            0,
-            1,
-            2,
-            3,
-            10,
-            UPLOAD_CHUNK,
-            UPLOAD_CHUNK + 1,
-            UPLOAD_CHUNK * 2 + 9,
-        ] {
-            let bytes: Vec<u8> = (0..size).map(|i| i as u8).collect();
-            let encoded = STANDARD.encode(&bytes);
-            let mut decoded = Vec::new();
-            for part in encoded.as_bytes().chunks(UPLOAD_CHUNK) {
-                decoded.extend(STANDARD.decode(part).unwrap());
+        for block in [3072, UPLOAD_CHUNK, 6048 * 8] {
+            let raw = block / 4 * 3;
+            for size in [0, 1, 2, 3, raw - 1, raw, raw + 1, raw * 2 + 9] {
+                let bytes: Vec<u8> = (0..size).map(|i| i as u8).collect();
+                let parts: Vec<_> = upload_blocks(&bytes, block).collect();
+                assert_eq!(parts.len(), encoded_len(&bytes).div_ceil(block));
+                assert_eq!(parts.concat(), STANDARD.encode(&bytes).as_bytes());
+                for (part, input) in parts.iter().zip(bytes.chunks(raw)) {
+                    assert!(part.len() <= block);
+                    assert_eq!(STANDARD.decode(part).unwrap(), input);
+                }
             }
-            assert_eq!(decoded, bytes);
         }
     }
     #[test]
