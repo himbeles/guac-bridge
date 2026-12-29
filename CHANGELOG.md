@@ -1,9 +1,21 @@
 # Changelog
 
-## Unreleased
+## 6.0.1
 
-- Managed bridges now check `--max-connections` and `--connect-timeout` before reuse. You can still inspect and stop bridges started by older clients. Restart them once to use the new checks.
-- A successful `guac-bridge stop` releases the local listening port even when the gateway delays shutdown. Targeted stops skip unrelated control sockets.
+- Managed bridges now check `--max-connections` and `--connect-timeout` before reuse. Explicit defaults still match omitted options.
+- You can restart a bridge on the same local port as soon as `guac-bridge stop` succeeds, even when the gateway takes longer to shut down. Stopping a specific bridge also skips unrelated control sockets.
+- The repository includes a [disposable Guacamole SSH lab](https://github.com/himbeles/guac-bridge/blob/v6.0.1/docs/testing.md#test-against-a-local-apache-guacamole-server) for Apple Container on macOS and Docker on Linux.
+
+### Upgrading
+
+The new client can inspect and stop bridges started by older versions. Restart those bridges once before reusing them so the client can verify their connection settings.
+
+Updating disconnects active bridges. The Windows installer stops them automatically. For a portable installation, run `guac-bridge prepare-update` before replacing the files. To upgrade from [PyPI](https://pypi.org/project/guac-bridge/6.0.1/) with uv, run these commands.
+
+```sh
+guac-bridge prepare-update
+uv tool install --upgrade guac-bridge
+```
 
 ## 6.0.0
 
