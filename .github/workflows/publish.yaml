@@ -270,7 +270,7 @@ jobs:
   macos:
     name: macOS Apple Silicon client and Python package
     needs: [licenses, agent, windows-agent]
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
