@@ -224,7 +224,8 @@ class TrayTests(unittest.TestCase):
             ui(window, focus='Filter bridges')
             for char in '65534':
                 user32.SendMessageW(window, 0x0102, ord(char), 1)  # WM_CHAR
-            wait_for(lambda: 'Local 65534' in (text := ui(window)) and 'Local 65532' not in text)
+            wait_for(lambda: 'Local 65534' in (text := ui(window))
+                     and 'Local 65533' not in text and 'Local 65532' not in text)
             ui(window, 'Stop All')
             wait_for(lambda: 'Stop all 3 bridges?' in ui(window))
             # The manager sees a new instance at the same port before confirmation.

@@ -21,6 +21,12 @@ if ($Focus) {
     foreach ($item in $items) {
         if ($item.Current.Name -eq $Focus -and $item.Current.IsKeyboardFocusable) {
             $item.SetFocus()
+            # GPUI queues the focus action. Wait for its next accessibility update.
+            $timer = [System.Diagnostics.Stopwatch]::StartNew()
+            while (-not $item.Current.HasKeyboardFocus) {
+                if ($timer.Elapsed.TotalSeconds -ge 10) { throw "Timed out focusing $Focus" }
+                Start-Sleep -Milliseconds 25
+            }
             exit 0
         }
     }
